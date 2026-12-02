@@ -101,15 +101,47 @@ def test_announcer_thread_survives_errors(monkeypatch):
 # --- tray status -----------------------------------------------------------------------------------
 def test_compute_status_levels():
     now = 1_800_000_000_000
+    hour = 3600_000
     assert tray.compute_status("порт занят", None, now)[0] == "error"
+    level, text = tray.compute_status(None, None, now, paired=0)
+    assert level == "waiting" and "Нет сопряжённого" in text
     level, text = tray.compute_status(None, None, now)
-    assert level == "waiting" and "ещё не было" in text
-    level, text = tray.compute_status(None, now - 3600_000, now)
-    assert level == "ok" and text.startswith("Работает")
-    level, _ = tray.compute_status(None, now - tray.WAITING_AFTER_MS - 1, now)
-    assert level == "waiting"
+    assert level == "waiting" and "связи ещё не было" in text
+    # Связь — по hello тоже: пакетов давно не было, а телефон заходил 10 минут назад.
+    level, text = tray.compute_status(None, now - 5 * hour, now, last_contact_ms=now - 600_000)
+    assert level == "ok" and text.startswith("Телефон на связи") and "последний пакет" in text
+    level, text = tray.compute_status(None, now - 3 * hour, now, last_contact_ms=now - 2 * hour)
+    assert level == "waiting" and "связь была" in text
+    assert tray.compute_status(None, now - 1000, now)[0] == "ok"  # пакет — тоже связь
     _, text = tray.compute_status(None, now - 1000, now, "error")
     assert "mDNS не работает" in text
+
+
+def test_hello_with_token_marks_contact(settings):
+    import json
+    import ssl
+    import urllib.request
+
+    from healthbridge import auth
+    from healthbridge.receiver import Service
+
+    svc = Service(settings, "127.0.0.1", 0, mdns=False)
+    try:
+        assert svc.phone_contact() == (0, None)
+        with svc.srv.db_lock:
+            key = auth.new_pair_key(svc.srv.db)
+            token = auth.pair(svc.srv.db, key, "dev-1", "Phone")
+            svc.srv.db.execute("UPDATE devices SET last_seen_at=NULL")
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        req = urllib.request.Request(f"https://127.0.0.1:{svc.port}/v1/hello", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, context=ctx, timeout=5) as r:
+            assert json.loads(r.read())["paired"] is True
+        paired, contact = svc.phone_contact()
+        assert paired == 1 and contact is not None
+    finally:
+        svc.stop()
 
 
 def test_describe_start_error():

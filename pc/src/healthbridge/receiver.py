@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import sys
 import threading
 import time
@@ -69,7 +70,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- plumbing ---------------------------------------------------------------------------------
     def log_message(self, fmt, *args):  # request line only, never bodies
-        logger.info("%s %s", self.client_address[0], fmt % args)
+        text = fmt % args
+        # An idle keep-alive connection of the phone closed by our timeout is normal, not an error.
+        level = logging.DEBUG if text.startswith("Request timed out") else logging.INFO
+        logger.log(level, "%s %s", self.client_address[0], text)
 
     def _send(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -208,7 +212,10 @@ class Handler(BaseHTTPRequestHandler):
     # --- endpoints --------------------------------------------------------------------------------
     def hello(self) -> None:
         with self.server.db_lock:
-            paired = auth.device_for_token(self.server.db, self._token()) is not None
+            device_id = auth.device_for_token(self.server.db, self._token())
+            if device_id is not None:
+                auth.touch(self.server.db, device_id)  # the phone is in touch even when it has nothing to send
+        paired = device_id is not None
         self._send(200, {"proto": PROTO, "server": "healthbridge", "version": __version__,
                          "name": self.server.settings.name, "paired": paired, "features": list(FEATURES)})
 
@@ -304,7 +311,10 @@ class ReceiverServer(ThreadingHTTPServer):
         try:
             tls_sock = self.ssl_context.wrap_socket(request, server_side=True)
         except (OSError, ValueError) as exc:
-            logger.info("TLS handshake failed from %s: %s", client_address[0], type(exc).__name__)
+            # A local program probing the port (closes before the handshake) — not worth the log.
+            probe = client_address[0].startswith("127.") and isinstance(exc, ssl.SSLEOFError)
+            logger.log(logging.DEBUG if probe else logging.INFO, "TLS handshake failed from %s: %s",
+                       client_address[0], type(exc).__name__)
             return
         try:
             self.RequestHandlerClass(tls_sock, client_address, self)
@@ -378,6 +388,18 @@ class Service:
     def last_receive_ms(self) -> int | None:
         with self.srv.db_lock:
             return self.srv.db.execute("SELECT MAX(received_ms) AS m FROM batches").fetchone()["m"]
+
+    def phone_contact(self) -> tuple[int, int | None]:
+        """(paired devices, last contact ms): any authorized request, /v1/hello included."""
+        with self.srv.db_lock:
+            rows = self.srv.db.execute("SELECT last_seen_at FROM devices WHERE revoked_at IS NULL").fetchall()
+        times = []
+        for r in rows:
+            try:
+                times.append(to_ms(parse_iso(r["last_seen_at"])))
+            except (TimeError, TypeError, ValueError):
+                pass
+        return len(rows), max(times) if times else None
 
     def alive(self) -> bool:
         return self._thread.is_alive()

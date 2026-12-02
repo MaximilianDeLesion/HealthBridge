@@ -1,6 +1,6 @@
 [project]
 name = "healthbridge"
-version = "0.3.0"
+version = "0.3.1"
 description = "HealthBridge PC side: HTTPS receiver for phone data, SQLite store, read-only MCP server for Claude Desktop"
 readme = "README.md"
 license = "MIT"
