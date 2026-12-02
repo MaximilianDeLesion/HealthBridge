@@ -54,9 +54,7 @@ S3 готов (проверено пользователем 02.12). Удале�
 
 ## Журнал
 - 02.12  S0: каркас репозитория, протокол v1, план этапов.
-- 02.12  S1: каталог данных Android, APK в CI (AGP 9.5.3, Gradle 9.9.3, compileSdk 37.2, HC connect-client 1.1.0).
-- 02.12  S2: ПК-часть: приёмник, хранилище, MCP, имитатор, CI pc/; данные в %USERPROFILE%\HealthBridge.
+- 02.12  S1 каталог Android, APK в CI (AGP 9.5.3, Gradle 9.9.3, compileSdk 37.2); S2 ПК: приёмник, MCP, имитатор.
 - 02.12  S0: MCP в Claude Desktop; отчёт каталога → SDK нужен. Проба SDK → SDK основной; инструкция и скрипт сборки с SDK.
 - 02.12  S3: протокол SDK/SwimmingLog/дедупликация; ПК — отрезки в get_workout; Android — синхронизация SDK + HC на ПК.
-- 02.12  Удаления: протокол deleted/present, мягкое удаление и purge-deleted на ПК, удаления и сверка на телефоне.
-- 03.12  Удаления: features в hello, телефон не теряет удаления со старым приёмником; счётчики в журнале; hb.ps1.
+- 02.12–03.12  Удаления: deleted/present, мягкое удаление, purge-deleted; features в hello, hb.ps1.
