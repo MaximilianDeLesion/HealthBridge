@@ -75,14 +75,20 @@ git clone https://github.com/MaximilianDeLesion/HealthBridge.git
 **Windows** — в папке HealthBridge:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File android\tools\build-with-sdk.ps1 -Sdk "$HOME\Downloads\samsung-health-data-sdk-1.1.0.zip"
+powershell -ExecutionPolicy Bypass -File android\tools\build-with-sdk.ps1 -Sdk "$HOME\Downloads\samsung-health-data-sdk-1.1.0.zip" -OutDir "$HOME\Downloads"
 ```
+
+Запускайте команду в открытом окне PowerShell (Пуск → PowerShell → `cd` в папку HealthBridge). Если открыть скрипт
+двойным щелчком или через «Выполнить с помощью PowerShell», окно закроется сразу по окончании, и сообщение
+об ошибке или путь к APK не успеть прочитать.
 
 Скрипт проверяет JDK и Android SDK и говорит, чего не хватает. Он копирует AAR в `android\libs\`, при необходимости
 временно монтирует проект на свободную букву диска (`subst`), собирает APK и проверяет, что SDK попал внутрь.
-В конце он печатает путь к APK. Первая сборка скачивает Gradle и зависимости, это несколько минут. Флаги:
+В конце он печатает путь к APK. Первая сборка скачивает Gradle и зависимости, это несколько минут.
+Без `-OutDir` APK остаётся в папке сборки `%LOCALAPPDATA%\HealthBridge-build\sdk-<хеш>\app\outputs\apk\debug\`
+(если в пути профиля есть кириллица — `C:\HealthBridge-build\sdk-<хеш>\...`). Флаги:
 - `-Install` — сразу поставить APK на телефон через adb (см. шаг 5);
-- `-OutDir <папка>` — скопировать APK в эту папку;
+- `-OutDir <папка>` — скопировать APK в эту папку (например, `"$HOME\Downloads"`);
 - без `-Sdk` скрипт возьмёт AAR, уже лежащий в `android\libs\`.
 
 **macOS / Linux:**
@@ -92,7 +98,8 @@ mkdir -p android/libs && unzip -j samsung-health-data-sdk-*.zip '*/libs/*.aar' -
 cd android && ./gradlew assembleDebug
 ```
 
-В выводе Gradle должна быть строка `Samsung Health Data SDK включён`. APK лежит в `android/app/build/outputs/apk/debug/`.
+В выводе Gradle должна быть строка `Samsung Health Data SDK включён`. APK лежит в `android/app/build/outputs/apk/debug/`
+(если задана переменная `HEALTHBRIDGE_BUILD_DIR` — в `$HEALTHBRIDGE_BUILD_DIR/app/outputs/apk/debug/`).
 
 ### 5. Установите APK на телефон
 
