@@ -67,6 +67,11 @@ class SyncStore(context: Context) {
         get() = p.getString("auto.status", null)
         set(v) = p.edit().putString("auto.status", v).apply()
 
+    /** Когда последний раз пришло событие «Wi-Fi подключён» (слушатель сети) — для диагностики на экране. */
+    var wifiEventAt: Instant?
+        get() = p.getLong("wifi.at", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
+        set(v) = p.edit().putLong("wifi.at", v?.toEpochMilli() ?: 0L).apply()
+
     /** Последняя синхронизация без ошибок (любым путём) — чтобы не запускать фоновую сразу после неё. */
     var lastOkAt: Instant?
         get() = p.getLong("ok.at", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)

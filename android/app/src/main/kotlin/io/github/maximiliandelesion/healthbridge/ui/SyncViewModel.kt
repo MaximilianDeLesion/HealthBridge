@@ -55,6 +55,9 @@ data class SyncUiState(
     val batteryOk: Boolean = true,
     /** Android 17+: разрешение на доступ к локальной сети выдано. */
     val localNetworkOk: Boolean = true,
+    /** Последнее событие «Wi-Fi подключён» и следующая проверка по расписанию — «дд.ММ ЧЧ:мм». */
+    val wifiEventAt: String? = null,
+    val nextCheckAt: String? = null,
 )
 
 class SyncViewModel(app: Application) : AndroidViewModel(app) {
@@ -91,9 +94,17 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
                 pending = SyncRunner.outbox(app).size,
                 batteryOk = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: true,
                 localNetworkOk = lan,
+                wifiEventAt = store.wifiEventAt?.let(::fmt),
             )
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val next = SyncScheduler.nextPeriodicAt(app)?.let(::fmt)
+            _state.update { it.copy(nextCheckAt = next) }
+        }
     }
+
+    private fun fmt(t: java.time.Instant): String =
+        java.time.format.DateTimeFormatter.ofPattern("dd.MM HH:mm").format(t.atZone(java.time.ZoneId.systemDefault()))
 
     /**
      * Открыли приложение: если включено «Автоматически», есть сеть и доступ к ней — синхронизировать сразу

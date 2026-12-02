@@ -141,13 +141,17 @@ private fun AutoSection(state: SyncUiState, actions: SyncActions) {
     Text("Автоматически", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "Отправлять при подключении к Wi-Fi и раз в час, без открытия приложения",
+            "Отправлять при подключении к Wi-Fi и каждые 15 минут в домашней сети, без открытия приложения",
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
         )
         Switch(checked = state.autoEnabled, onCheckedChange = actions.onAuto)
     }
     if (state.autoEnabled) {
         Text("Последняя фоновая попытка: ${state.autoStatus ?: "ещё не было"}", style = MaterialTheme.typography.bodySmall)
+        Text(
+            "Событие «Wi-Fi подключён»: ${state.wifiEventAt ?: "ещё не приходило"}; следующая проверка: ${state.nextCheckAt ?: "—"}",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
     if (state.pending > 0) {
         Text(

@@ -25,8 +25,10 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 /**
- * Автосинхронизация (ТЗ A-10): при подключении к Wi-Fi (слушатель сети с PendingIntent — работает и когда
- * приложение закрыто) и раз в час по расписанию; обе — WorkManager с условием «сеть без тарификации».
+ * Автосинхронизация (ТЗ A-10), два независимых пути:
+ * - слушатель сети с PendingIntent: событие «Wi-Fi подключён» приходит, даже когда приложение закрыто;
+ * - периодическая работа раз в [PERIOD] с условием «сеть без тарификации». Если интервал истёк, пока телефон был
+ *   вне Wi-Fi, система запускает её сразу при подключении к Wi-Fi — без всякого события (JobScheduler).
  */
 object SyncScheduler {
     private const val TAG = "HealthBridgeWork"
@@ -38,7 +40,8 @@ object SyncScheduler {
     const val TAG_FOLLOWUP = "followup"
     /** Через столько после синхронизации по Wi-Fi — ещё одна: данные с часов доходят до телефона не сразу. */
     val FOLLOWUP_DELAY: Duration = Duration.ofMinutes(20)
-    val PERIOD: Duration = Duration.ofHours(1)
+    /** Минимум WorkManager. Дома прогон без новых данных — hello и readChanges, секунды. */
+    val PERIOD: Duration = Duration.ofMinutes(15)
     /** Сразу после успешной синхронизации (и пустой очереди) событие Wi-Fi новую не запускает. */
     private val DEBOUNCE: Duration = Duration.ofMinutes(2)
 
@@ -58,7 +61,8 @@ object SyncScheduler {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
             .addTag(TAG_PERIODIC)
             .build()
-        WorkManager.getInstance(app).enqueueUniquePeriodicWork(WORK_PERIODIC, ExistingPeriodicWorkPolicy.KEEP, periodic)
+        // UPDATE: у тех, кто ставил 0.4.0 (раз в час), интервал меняется без сброса расписания.
+        WorkManager.getInstance(app).enqueueUniquePeriodicWork(WORK_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic)
         registerNetworkTrigger(app)
     }
 
@@ -72,6 +76,13 @@ object SyncScheduler {
     }
 
     /** Синхронизировать в фоне, как только будет Wi-Fi (событие сети, сопряжение). Вызывать не из главного потока. */
+    /** Когда WorkManager запустит периодическую проверку (для экрана), или null. Не из главного потока. */
+    fun nextPeriodicAt(context: Context): Instant? = runCatching {
+        WorkManager.getInstance(context.applicationContext).getWorkInfosForUniqueWork(WORK_PERIODIC).get()
+            .firstOrNull { it.state == WorkInfo.State.ENQUEUED }?.nextScheduleTimeMillis
+            ?.takeIf { it in 1 until Long.MAX_VALUE }?.let(Instant::ofEpochMilli)
+    }.getOrNull()
+
     fun syncSoon(context: Context, debounce: Boolean = true) {
         val app = context.applicationContext
         val store = SyncStore(app)
@@ -129,6 +140,7 @@ object SyncScheduler {
 class NetworkReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
+        SyncStore(context).wifiEventAt = Instant.now() // для экрана: пришло ли событие вообще
         val pending = goAsync()
         Thread {
             try {
