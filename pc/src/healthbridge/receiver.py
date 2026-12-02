@@ -22,6 +22,7 @@ from healthbridge.timeutil import TimeError, ms_to_iso, now_iso, parse_iso, to_m
 logger = logging.getLogger("healthbridge.receiver")
 VERSION_RE = re.compile(r"^/v(\d+)(/|$)")
 LOG_LIMIT = 500
+DRAIN_LIMIT = 256 * 1024 * 1024  # beyond this the connection is just closed
 
 
 class HttpError(Exception):
@@ -97,13 +98,18 @@ class Handler(BaseHTTPRequestHandler):
             chunks, total = [], 0
             while True:
                 line = self.rfile.readline(1024)
-                size = int(line.split(b";")[0].strip() or b"0", 16)
+                try:
+                    size = int(line.split(b";")[0].strip() or b"0", 16)
+                except ValueError:
+                    self.close_connection = True
+                    raise HttpError(422, "schema", "bad chunked encoding") from None
                 if size == 0:
                     while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
                         pass
                     break
                 total += size
                 if total > limit:
+                    self.close_connection = True
                     raise HttpError(413, "batch_too_large", f"body larger than {limit} bytes")
                 chunks.append(self.rfile.read(size))
                 self.rfile.readline(16)
@@ -113,9 +119,22 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise HttpError(422, "schema", "bad Content-Length") from None
         if length > limit:
-            self.close_connection = True
+            self._drain(length)
             raise HttpError(413, "batch_too_large", f"body larger than {limit} bytes")
         return self.rfile.read(length) if length > 0 else b""
+
+    def _drain(self, length: int) -> None:
+        """Read and drop an oversized body so the client gets the 413 instead of a TCP reset."""
+        self.close_connection = True
+        left = min(length, DRAIN_LIMIT)
+        try:
+            while left > 0:
+                chunk = self.rfile.read(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
 
     def _read_json(self):
         raw = self._read_raw()
