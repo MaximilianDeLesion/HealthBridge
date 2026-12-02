@@ -89,8 +89,13 @@ def validate_record(r) -> dict:
         raise ItemError("raw must be an object")
     if rtype == WORKOUT_TYPE:
         for k in ("laps", "segments"):
-            if values.get(k) is not None and not isinstance(values[k], list):
-                raise ItemError(f"values.{k} must be an array")
+            if values.get(k) is not None:
+                if not isinstance(values[k], list):
+                    raise ItemError(f"values.{k} must be an array")
+                if not all(isinstance(x, dict) for x in values[k]):
+                    raise ItemError(f"values.{k} items must be objects")
+        if values.get("swim") is not None and not isinstance(values["swim"], dict):
+            raise ItemError("values.swim must be an object")
     norm = {
         "source": source,
         "type": rtype,
@@ -136,6 +141,9 @@ def workout_row(norm: dict) -> dict:
     if duration is None and norm["end_ms"] is not None:
         duration = (norm["end_ms"] - norm["start_ms"]) / 1000
     distance = _f(v, "distance_m")
+    swim = v.get("swim") if isinstance(v.get("swim"), dict) else {}
+    if distance is None:
+        distance = _f(swim, "distance_m")
     pace = _f(v, "pace_s_per_100m")
     if pace is None and sport and "swim" in sport and distance and duration:
         pace = round(duration / distance * 100, 1)

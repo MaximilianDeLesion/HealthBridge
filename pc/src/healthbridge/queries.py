@@ -17,6 +17,16 @@ from healthbridge.timeutil import (
 )
 
 DAY_MS = 86_400_000
+# PROTOCOL.md, «Дедупликация с Health Connect»: Samsung Health records that came via Health Connect are hidden
+# when the SDK delivered the same type; daily sums take one source per day, the SDK first.
+SAMSUNG_ORIGINS = ("com.sec.android.app.shealth",)
+PREFERRED_SOURCE = "samsung_sdk"
+# metric -> candidate (type, field) pairs; for one source and day the first candidate with data wins
+DAILY_SUMS = {
+    "steps": [("steps", "count")],
+    "distance_m": [("activity_summary", "distance_m"), ("distance", "distance_m")],
+    "active_energy_kcal": [("activity_summary", "active_energy_kcal"), ("active_calories_burned", "energy_kcal")],
+}
 
 
 class QueryError(ValueError):
@@ -49,11 +59,75 @@ def _local_key(col: str, group_by: str) -> str:
     raise QueryError("group_by must be 'week' or 'month'")
 
 
+def _period_of_day(day: str, group_by: str) -> str:
+    if group_by == "day":
+        return day
+    if group_by == "week":
+        d = date.fromisoformat(day)
+        return (d - timedelta(days=d.weekday())).isoformat()
+    return day[:7]
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def swim_summary(swim, laps: list, duration_s) -> dict | None:
+    """Totals of a pool swim from its lengths (laps): by stroke; rest = workout time minus length time."""
+    swim = swim if isinstance(swim, dict) else None
+    if swim is None and not any(isinstance(x, dict) and "stroke" in x for x in laps):
+        return None
+    pool_m = swim.get("pool_length_m") if swim else None
+    by_stroke: dict[str, dict] = {}
+    total_d = total_t = 0.0
+    timed = 0
+    intervals = set()
+    for lap in laps:
+        st = lap.get("stroke") or "unknown"
+        acc = by_stroke.setdefault(st, {"lengths": 0, "distance_m": 0.0, "duration_s": 0.0, "strokes": 0})
+        acc["lengths"] += 1
+        dist = lap.get("distance_m") if _num(lap.get("distance_m")) else pool_m
+        if _num(dist):
+            acc["distance_m"] += dist
+            total_d += dist
+        if _num(lap.get("duration_s")):
+            acc["duration_s"] += lap["duration_s"]
+            total_t += lap["duration_s"]
+            timed += 1
+        if _num(lap.get("strokes")):
+            acc["strokes"] += lap["strokes"]
+        if lap.get("interval") is not None:
+            intervals.add(str(lap["interval"]))
+    for acc in by_stroke.values():
+        if acc["distance_m"] and acc["duration_s"]:
+            acc["pace_s_per_100m"] = acc["duration_s"] / acc["distance_m"] * 100
+    out = {
+        "pool_length_m": pool_m,
+        "pool_length": swim.get("pool_length") if swim else None,
+        "pool_length_unit": swim.get("pool_length_unit") if swim else None,
+        "swim_distance_m": swim.get("distance_m") if swim else None,
+        "swim_duration_s": swim.get("duration_s") if swim else None,
+        "lengths": len(laps),
+        "lengths_distance_m": total_d or None,
+        "lengths_duration_s": total_t or None,
+        "intervals": len(intervals) or None,
+    }
+    if timed and timed == len(laps) and _num(duration_s) and duration_s >= total_t:
+        out["rest_s"] = duration_s - total_t
+    res = _compact(out)
+    if by_stroke:
+        res["by_stroke"] = {k: _compact(v) for k, v in by_stroke.items()}
+    if not laps:
+        res["note"] = "no lengths recorded for this swim (only totals)"
+    return res
+
+
 class Queries:
     def __init__(self, conn: sqlite3.Connection, settings: Settings):
         self.conn = conn
         self.settings = settings
         self.max_items = int(settings.mcp.get("max_items") or 200)
+        self._sdk_types: list[str] | None = None
 
     # --- helpers ----------------------------------------------------------------------------------
     def allowed(self, t: str) -> bool:
@@ -85,6 +159,20 @@ class Queries:
             raise QueryError("'to' is before 'from'")
         return lo, hi
 
+    def _visible(self, alias: str = "") -> tuple[str, list]:
+        """SQL condition (and args) that hides Health Connect copies of Samsung Health records of a type
+        the SDK has delivered (PROTOCOL.md, dedup by origin). The store keeps them; only reads filter."""
+        if self._sdk_types is None:
+            self._sdk_types = [r[0] for r in self.conn.execute(
+                "SELECT DISTINCT type FROM records WHERE source = ?", (PREFERRED_SOURCE,))]
+        if not self._sdk_types:
+            return "1=1", []
+        a = f"{alias}." if alias else ""
+        o = ",".join("?" * len(SAMSUNG_ORIGINS))
+        t = ",".join("?" * len(self._sdk_types))
+        return (f"NOT ({a}source = 'health_connect' AND COALESCE({a}origin_app, '') IN ({o})"
+                f" AND {a}type IN ({t}))", [*SAMSUNG_ORIGINS, *self._sdk_types])
+
     def _check_type(self, t) -> str:
         if not isinstance(t, str) or not t:
             raise QueryError("type is required; see list_data_types")
@@ -95,9 +183,10 @@ class Queries:
     # --- tools ------------------------------------------------------------------------------------
     def list_data_types(self) -> dict:
         out = []
+        vis, va = self._visible()
         for r in self.conn.execute(
             "SELECT type, COUNT(*) n, MIN(start_ms) lo, MAX(COALESCE(end_ms, start_ms)) hi,"
-            " GROUP_CONCAT(DISTINCT source) src FROM records GROUP BY type ORDER BY type"
+            f" GROUP_CONCAT(DISTINCT source) src FROM records WHERE {vis} GROUP BY type ORDER BY type", va
         ):
             if self.allowed(r["type"]):
                 out.append({"type": r["type"], "kind": "records", "count": r["n"], "from": ms_to_iso(r["lo"]),
@@ -116,8 +205,9 @@ class Queries:
         t = self._check_type(type)
         lo, hi = self._range(frm, to)
         n = self._limit(limit)
-        sql = 'SELECT id, source, start, "end", values_json, device FROM records WHERE type=?'
-        args: list = [t]
+        vis, va = self._visible()
+        sql = f'SELECT id, source, start, "end", values_json, device FROM records WHERE type=? AND {vis}'
+        args: list = [t, *va]
         if lo is not None:
             sql += " AND start_ms >= ?"
             args.append(lo)
@@ -135,6 +225,8 @@ class Queries:
             for k, v in json.loads(r["values_json"]).items():
                 if isinstance(v, list):
                     rec[f"{k}_count"] = len(v)
+                elif isinstance(v, dict):
+                    rec[k] = _compact(v)
                 elif k not in rec:
                     rec[k] = _r(v) if isinstance(v, float) else v
             rec["source"] = r["source"]
@@ -151,9 +243,11 @@ class Queries:
             raise QueryError("workouts (exercise_session) are not allowed by the PC settings")
         lo, hi = self._range(frm, to)
         n = self._limit(limit)
-        sql = ('SELECT r.id, r.start, r."end", r.device, w.* FROM workouts w JOIN records r ON r.id = w.record_id'
-               " WHERE 1=1")
-        args: list = []
+        vis, va = self._visible("r")
+        sql = ('SELECT r.id, r.start, r."end", r.device, r.source,'
+               " json_extract(r.values_json, '$.swim.pool_length_m') pool_m, w.*"
+               f" FROM workouts w JOIN records r ON r.id = w.record_id WHERE {vis}")
+        args: list = list(va)
         if lo is not None:
             sql += " AND w.start_ms >= ?"
             args.append(lo)
@@ -171,10 +265,10 @@ class Queries:
                 "id": r["id"], "sport": r["sport"], "start": r["start"], "end": r["end"],
                 "duration_s": r["duration_s"], "distance_m": r["distance_m"], "avg_hr_bpm": r["avg_hr_bpm"],
                 "max_hr_bpm": r["max_hr_bpm"], "energy_kcal": r["energy_kcal"],
-                "pace_s_per_100m": r["pace_s_per_100m"],
+                "pace_s_per_100m": r["pace_s_per_100m"], "pool_length_m": r["pool_m"],
                 "laps_count": len(json.loads(r["laps_json"])) if r["laps_json"] else None,
                 "segments_count": len(json.loads(r["segments_json"])) if r["segments_json"] else None,
-                "device": r["device"],
+                "device": r["device"], "source": r["source"],
             }))
         return {"count": len(out), "truncated": truncated, "workouts": out}
 
@@ -193,6 +287,7 @@ class Queries:
         values = json.loads(row["values_json"])
         values.pop("laps", None)
         values.pop("segments", None)
+        swim = values.pop("swim", None)
         res = _compact({
             "id": row["id"], "source": row["source"], "source_id": row["rec_id"], "sport": row["sport"],
             "start": row["start"], "end": row["end"], "duration_s": row["duration_s"],
@@ -201,13 +296,31 @@ class Queries:
             "device": row["device"], "origin_app": row["origin_app"],
         })
         res["values"] = values
+        all_items = {}
         for key in ("laps", "segments"):
             raw = row[f"{key}_json"]
             items = json.loads(raw) if raw else []
+            for it in items:
+                if (isinstance(it, dict) and "pace_s_per_100m" not in it and _num(it.get("duration_s"))
+                        and _num(it.get("distance_m")) and it["distance_m"] > 0):
+                    it["pace_s_per_100m"] = _r(float(it["duration_s"]) / it["distance_m"] * 100)
+            all_items[key] = items
             res[key] = items[: self.max_items]
             if len(items) > self.max_items:
                 res[f"{key}_truncated"] = True
-        if self.allowed("heart_rate") and row["end_ms"]:
+        summary = swim_summary(swim, all_items["laps"], row["duration_s"])
+        if summary is not None:
+            res["swim_summary"] = summary
+        ex = None
+        if self.allowed("exercise_heart_rate"):
+            ex = self.conn.execute(
+                "SELECT COUNT(value) n, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
+                " WHERE type='exercise_heart_rate' AND ref = ? AND value IS NOT NULL", (row["rec_id"],),
+            ).fetchone()
+        if ex is not None and ex["n"]:
+            res["heart_rate_series"] = _compact({"type": "exercise_heart_rate", "points": ex["n"],
+                                                 "avg_bpm": ex["a"], "min_bpm": ex["mn"], "max_bpm": ex["mx"]})
+        elif self.allowed("heart_rate") and row["end_ms"]:
             hr = self.conn.execute(
                 "SELECT COUNT(value) n, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
                 " WHERE type='heart_rate' AND t_ms >= ? AND t_ms <= ? AND value IS NOT NULL",
@@ -262,36 +375,42 @@ class Queries:
 
         ks = _local_key("start_ms", group_by)
         ke = _local_key("end_ms", group_by)
-        if self.allowed("steps"):
-            for r in q(f"SELECT {ks} k, SUM(json_extract(values_json, '$.count')) s,"
-                       f" COUNT(DISTINCT {_local_key('start_ms', 'day')}) d FROM records"
-                       " WHERE type='steps' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
-                put(r["k"], "steps", r["s"])
-                if group_by != "day" and r["s"] is not None and r["d"]:
-                    put(r["k"], "steps_daily_avg", r["s"] / r["d"])
-        if self.allowed("distance"):
-            for r in q(f"SELECT {ks} k, SUM(json_extract(values_json, '$.distance_m')) s FROM records"
-                       " WHERE type='distance' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
-                put(r["k"], "distance_m", r["s"])
-        if self.allowed("active_calories_burned"):
-            for r in q(f"SELECT {ks} k, SUM(json_extract(values_json, '$.energy_kcal')) s FROM records"
-                       " WHERE type='active_calories_burned' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
-                put(r["k"], "active_energy_kcal", r["s"])
+        vis, va = self._visible()
+        day = group_by == "day"
+        for metric, candidates in DAILY_SUMS.items():
+            days: dict[str, list] = {}
+            for d, v in self._daily_sums(lo, hi, candidates).items():
+                days.setdefault(_period_of_day(d, group_by), []).append(v)
+            for k, vals in days.items():
+                put(k, metric, sum(vals))
+                if metric == "steps" and not day:
+                    put(k, "steps_daily_avg", sum(vals) / len(vals))
         if self.allowed("sleep_session"):
             # a night belongs to the day it ends
             for r in q(f"SELECT {ke} k, SUM(end_ms - start_ms) / 1000.0 s,"
-                       f" COUNT(DISTINCT {_local_key('end_ms', 'day')}) d FROM records"
-                       " WHERE type='sleep_session' AND end_ms >= ? AND end_ms < ? GROUP BY k", (lo, hi)):
-                put(r["k"], "sleep_s" if group_by == "day" else "sleep_avg_s",
-                    r["s"] if group_by == "day" else (r["s"] / r["d"] if r["d"] else None))
+                       f" COUNT(DISTINCT {_local_key('end_ms', 'day')}) d,"
+                       " AVG(json_extract(values_json, '$.sleep_score')) sc FROM records"
+                       f" WHERE type='sleep_session' AND end_ms >= ? AND end_ms < ? AND {vis} GROUP BY k",
+                       (lo, hi, *va)):
+                put(r["k"], "sleep_s" if day else "sleep_avg_s",
+                    r["s"] if day else (r["s"] / r["d"] if r["d"] else None))
+                put(r["k"], "sleep_score" if day else "sleep_score_avg", r["sc"])
         if self.allowed("resting_heart_rate"):
             for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.bpm')) a FROM records"
-                       " WHERE type='resting_heart_rate' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
-                put(r["k"], "resting_hr_bpm" if group_by == "day" else "resting_hr_avg_bpm", r["a"])
-        if self.allowed("weight"):
+                       f" WHERE type='resting_heart_rate' AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY k",
+                       (lo, hi, *va)):
+                put(r["k"], "resting_hr_bpm" if day else "resting_hr_avg_bpm", r["a"])
+        weight_types = [t for t in ("weight", "body_composition") if self.allowed(t)]
+        if weight_types:
+            ph = ",".join("?" * len(weight_types))
             for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.weight_kg')) a FROM records"
-                       " WHERE type='weight' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
-                put(r["k"], "weight_kg" if group_by == "day" else "weight_avg_kg", r["a"])
+                       f" WHERE type IN ({ph}) AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY k",
+                       (*weight_types, lo, hi, *va)):
+                put(r["k"], "weight_kg" if day else "weight_avg_kg", r["a"])
+        if self.allowed("energy_score"):
+            for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.score')) a FROM records"
+                       " WHERE type='energy_score' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "energy_score" if day else "energy_score_avg", r["a"])
         if self.allowed("heart_rate"):
             kt = _local_key("t_ms", group_by)
             for r in q(f"SELECT {kt} k, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
@@ -301,13 +420,33 @@ class Queries:
                 put(r["k"], "hr_min_bpm", r["mn"])
                 put(r["k"], "hr_max_bpm", r["mx"])
         if self.allowed("exercise_session"):
-            for r in q(f"SELECT {ks} k, COUNT(*) n, SUM(duration_s) d, SUM(distance_m) m, SUM(energy_kcal) e"
-                       " FROM workouts WHERE start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+            wvis, wva = self._visible("r")
+            wk = _local_key("w.start_ms", group_by)
+            for r in q(f"SELECT {wk} k, COUNT(*) n, SUM(w.duration_s) d, SUM(w.distance_m) m,"
+                       " SUM(w.energy_kcal) e FROM workouts w JOIN records r ON r.id = w.record_id"
+                       f" WHERE w.start_ms >= ? AND w.start_ms < ? AND {wvis} GROUP BY k", (lo, hi, *wva)):
                 put(r["k"], "workouts", r["n"])
                 put(r["k"], "workout_duration_s", r["d"])
                 put(r["k"], "workout_distance_m", r["m"])
                 put(r["k"], "workout_energy_kcal", r["e"])
         return {k: _compact(v) for k, v in out.items()}
+
+    def _daily_sums(self, lo: int, hi: int, candidates) -> dict[str, float]:
+        """Local day -> sum, one source per day: the SDK when it has data that day, else the other sources."""
+        vis, va = self._visible()
+        per: dict[str, dict[str, float]] = {}
+        for t, field in candidates:
+            if not self.allowed(t):
+                continue
+            for r in self.conn.execute(
+                f"SELECT {_local_key('start_ms', 'day')} d, source, SUM(json_extract(values_json, ?)) s"
+                f" FROM records WHERE type = ? AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY d, source",
+                (f"$.{field}", t, lo, hi, *va),
+            ):
+                if r["s"] is not None:
+                    per.setdefault(r["d"], {}).setdefault(r["source"], r["s"])
+        return {d: (src[PREFERRED_SOURCE] if PREFERRED_SOURCE in src else sum(src.values()))
+                for d, src in per.items()}
 
     def get_daily_summary(self, date_str=None) -> dict:
         try:
@@ -320,8 +459,9 @@ class Queries:
         if self.allowed("exercise_session"):
             res["workout_list"] = self.get_workouts(d.isoformat(), d.isoformat())["workouts"]
         other = {}
+        vis, va = self._visible()
         for r in self.conn.execute("SELECT type, COUNT(*) n FROM records WHERE start_ms >= ? AND start_ms < ?"
-                                   " GROUP BY type", (lo, hi)):
+                                   f" AND {vis} GROUP BY type", (lo, hi, *va)):
             if self.allowed(r["type"]):
                 other[r["type"]] = r["n"]
         res["record_counts"] = other

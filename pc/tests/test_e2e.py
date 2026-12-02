@@ -36,7 +36,7 @@ def test_phone_to_receiver_to_mcp(server, conn, settings, tmp_path):
     uri = pair_uri("127.0.0.1", port, fp, auth.new_pair_key(conn), "TEST-PC")
     lines = []
     summary = fake_phone.run(fake_phone.parse_pair_uri(uri), tmp_path / "phone.json", repeat=2,
-                             new_batch_id=True, days=3, out=lines.append)
+                             new_batch_id=True, days=3, out=lines.append, profile="hc")
 
     first, second = summary["records"]
     assert first["accepted"] > 0 and first["rejected"] == 0
@@ -55,7 +55,7 @@ def test_phone_to_receiver_to_mcp(server, conn, settings, tmp_path):
     # the simulator remembers its token: a second run does not need a pair key
     pair = fake_phone.parse_pair_uri(uri)
     pair["key"] = None
-    fake_phone.run(pair, tmp_path / "phone.json", repeat=1, days=3, out=lines.append)
+    fake_phone.run(pair, tmp_path / "phone.json", repeat=1, days=3, out=lines.append, profile="hc")
     assert conn.execute("SELECT COUNT(*) FROM records").fetchone()[0] == n_records
 
     res = _mcp_calls(settings.home, [

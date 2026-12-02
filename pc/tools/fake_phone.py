@@ -1,11 +1,17 @@
 """Phone simulator for the HealthBridge receiver (stdlib only).
 
 Pairs by a `healthbridge://pair?...` URI (or host/port/fingerprint + key), pins the certificate
-fingerprint, and sends deterministic demo data: workouts with laps, steps, sleep, resting heart
-rate, weight, an unknown type, and a heart-rate series as a separate batch. The data is fake.
+fingerprint, and sends deterministic demo data as the phone does (docs/PROTOCOL.md). The data is fake.
+Profiles:
+  sdk  (default) — Samsung Health Data SDK shape: pool swims with lengths (SwimmingLog), a run with its
+       heart-rate log, sleep with stages and score, daily steps / activity summary / Energy score,
+       body composition; heart rate, SpO2 and skin temperature series.
+  hc   — Health Connect shape (S2 demo): workouts with laps and segments, hourly steps, sleep, resting heart
+       rate, weight, an unknown type, heart-rate series.
+  both — sdk + hc, as if Samsung Health data also came via Health Connect (to see the dedup by origin).
 
     python tools/fake_phone.py --pair-uri "healthbridge://pair?h=...&p=8765&fp=...&k=...&n=PC"
-    python tools/fake_phone.py --pair-uri ... --repeat 2 --new-batch-id
+    python tools/fake_phone.py --pair-uri ... --repeat 2 --new-batch-id --profile both
 """
 
 from __future__ import annotations
@@ -28,6 +34,9 @@ GZIP_THRESHOLD = 64 * 1024
 SOURCE = "health_connect"
 DEVICE = "Galaxy Watch (fake)"
 ORIGIN = "com.sec.android.app.shealth"
+SDK_SOURCE = "samsung_sdk"
+SDK_DEVICE = "Galaxy Watch Ultra (fake)"
+PROFILES = ("sdk", "hc", "both")
 
 
 class PinError(Exception):
@@ -117,8 +126,12 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
 
 
-def demo_data(device_id: str, days: int = 3, today=None, seed: int = 7) -> tuple[dict, dict]:
-    """Deterministic fake data for the last `days` days -> (records batch, series batch)."""
+def demo_data(device_id: str, days: int = 3, today=None, seed: int = 7, profile: str = "hc", hc: bool = True):
+    """Deterministic fake data for the last `days` days -> (records batch, series batch).
+
+    profile "hc" is the S2 demo (Health Connect shape); "sdk" and "both" see sdk_demo_data()."""
+    if profile != "hc" and hc:
+        return sdk_demo_data(device_id, days, today, seed, with_hc=profile == "both")
     rnd = random.Random(seed)
     tz = datetime.now().astimezone().tzinfo
     today = today or datetime.now(tz).date()
@@ -187,12 +200,116 @@ def demo_data(device_id: str, days: int = 3, today=None, seed: int = 7) -> tuple
                  "segments": segs})
     points.sort(key=lambda p: p[0])
     now = _iso(datetime.now(tz))
+    if not hc:
+        return records, [{"type": "heart_rate", "source": SOURCE, "ref": None, "unit": "bpm", "points": points}]
     records_batch = {"batch_id": str(uuid.uuid4()), "device_id": device_id, "sent_at": now,
                      "records": records, "series": []}
     series_batch = {"batch_id": str(uuid.uuid4()), "device_id": device_id, "sent_at": now, "records": [],
                     "series": [{"type": "heart_rate", "source": SOURCE, "ref": None, "unit": "bpm",
                                 "points": points}]}
     return records_batch, series_batch
+
+
+STROKES = ("freestyle", "breaststroke", "backstroke", "kickboard")
+
+
+def sdk_demo_data(device_id: str, days: int = 3, today=None, seed: int = 7, with_hc: bool = False):
+    """Samsung Health Data SDK shaped fake data (PROTOCOL.md, «Источник samsung_sdk")."""
+    rnd = random.Random(seed + 1)
+    tz = datetime.now().astimezone().tzinfo
+    today = today or datetime.now(tz).date()
+    records: list[dict] = []
+    hr: list[list] = []
+    spo2: list[list] = []
+    skin: list[list] = []
+    ex_series: list[dict] = []
+
+    def rec(rtype, rid, start, end, values):
+        r = {"source": SDK_SOURCE, "type": rtype, "id": rid, "start": _iso(start), "values": values,
+             "device": SDK_DEVICE, "origin_app": ORIGIN}
+        if end is not None:
+            r["end"] = _iso(end)
+        records.append(r)
+
+    for d in range(days - 1, -1, -1):
+        day = today - timedelta(days=d)
+        base = datetime.combine(day, time(0, 0), tzinfo=tz)
+        nxt = base + timedelta(days=1)
+        tag = day.isoformat()
+        uid = f"sdk-{tag}"
+        rec("steps", f"daily:{tag}", base, nxt, {"count": rnd.randint(6000, 14000)})
+        rec("activity_summary", f"daily:{tag}", base, nxt,
+            {"active_time_s": rnd.randint(3000, 7000), "active_energy_kcal": rnd.randint(400, 800),
+             "total_energy_kcal": rnd.randint(2200, 2900), "distance_m": rnd.randint(5000, 11000)})
+        rec("energy_score", f"daily:{tag}", base, None, {"score": rnd.randint(55, 95)})
+        # sleep: stages cycle light -> deep -> light -> rem, a short awake in the middle
+        s_start = base - timedelta(minutes=rnd.randint(30, 80))
+        t, stages, totals = s_start, [], {"light": 0, "deep": 0, "rem": 0, "awake": 0}
+        for i in range(5):
+            for stage, mins in (("light", 30), ("deep", 25 - 3 * i), ("light", 20), ("rem", 15 + 4 * i)):
+                stages.append({"start": _iso(t), "end": _iso(t + timedelta(minutes=mins)), "stage": stage})
+                totals[stage] += mins * 60
+                t += timedelta(minutes=mins)
+            if i == 2:
+                stages.append({"start": _iso(t), "end": _iso(t + timedelta(minutes=6)), "stage": "awake"})
+                totals["awake"] += 360
+                t += timedelta(minutes=6)
+        rec("sleep_session", f"{uid}-sleep", s_start, t,
+            {"duration_s": int((t - s_start).total_seconds()), "light_s": totals["light"], "deep_s": totals["deep"],
+             "rem_s": totals["rem"], "awake_s": totals["awake"], "sleep_score": rnd.randint(70, 92),
+             "stages": stages})
+        rec("body_composition", f"{uid}-body", base + timedelta(hours=7, minutes=40), None,
+            {"weight_kg": round(78 + rnd.uniform(-0.6, 0.6), 1), "body_fat_pct": 18.5, "bmi": 24.1})
+        for m in range(0, 24 * 60, 2):
+            hr.append([_iso(base + timedelta(minutes=m)), 57 + 11 * (7 <= m // 60 < 22) + rnd.randint(-4, 4)])
+        for h in range(1, 6):
+            spo2.append([_iso(base + timedelta(hours=h)), rnd.randint(94, 99)])
+            skin.append([_iso(base + timedelta(hours=h)), round(33 + rnd.uniform(-0.8, 0.8), 1)])
+        if d % 2 == 0:
+            # pool swim, 25 m: 3 series with rest; SDK lengths carry no start time
+            ws = base + timedelta(hours=18, minutes=5)
+            laps, swim_t, rest = [], 0.0, 0
+            plan = [("freestyle", 16), ("breaststroke", 8), ("freestyle", 12), ("kickboard", 4)]
+            for n, (stroke, lengths) in enumerate(plan, start=1):
+                for _ in range(lengths):
+                    dur = round(rnd.uniform(24, 34) + (6 if stroke != "freestyle" else 0), 1)
+                    laps.append({"index": len(laps) + 1, "interval": 1, "duration_s": dur,
+                                 "strokes": rnd.randint(14, 22), "stroke": stroke, "distance_m": 25})
+                    swim_t += dur
+                rest += 60
+            dur_total = swim_t + rest
+            rid = f"{uid}-swim"
+            rec("exercise_session", rid, ws, ws + timedelta(seconds=dur_total),
+                {"sport": "pool_swimming", "title": "Бассейн", "duration_s": round(dur_total, 1),
+                 "distance_m": 25 * len(laps), "energy_kcal": 420, "avg_hr_bpm": 131, "max_hr_bpm": 156,
+                 "swim": {"pool_length": 25, "pool_length_unit": "meter", "pool_length_m": 25,
+                          "distance_m": 25 * len(laps), "duration_s": round(swim_t, 1), "lengths": len(laps)},
+                 "laps": laps})
+            ex_series.append({"type": "exercise_heart_rate", "source": SDK_SOURCE, "ref": rid, "unit": "bpm",
+                              "points": [[_iso(ws + timedelta(seconds=10 * k)), 118 + rnd.randint(-6, 30)]
+                                         for k in range(int(dur_total // 10))]})
+        else:
+            ws = base + timedelta(hours=7, minutes=15)
+            rid = f"{uid}-run"
+            rec("exercise_session", rid, ws, ws + timedelta(minutes=29),
+                {"sport": "running", "duration_s": 1740, "distance_m": 5000, "energy_kcal": 380, "avg_hr_bpm": 146,
+                 "max_hr_bpm": 171, "avg_speed_m_s": 2.87, "avg_cadence_per_min": 168, "vo2max_ml_kg_min": 47.5})
+            ex_series.append({"type": "exercise_heart_rate", "source": SDK_SOURCE, "ref": rid, "unit": "bpm",
+                              "points": [[_iso(ws + timedelta(seconds=5 * k)), 140 + rnd.randint(-10, 25)]
+                                         for k in range(1740 // 5)]})
+    series = [{"type": "heart_rate", "source": SDK_SOURCE, "ref": None, "unit": "bpm", "points": hr},
+              {"type": "oxygen_saturation", "source": SDK_SOURCE, "ref": None, "unit": "pct", "points": spo2},
+              {"type": "skin_temperature", "source": SDK_SOURCE, "ref": None, "unit": "c", "points": skin},
+              *ex_series]
+    if with_hc:
+        hc_records, hc_series = demo_data(device_id, days, today, seed, hc=False)
+        records += hc_records
+        series += hc_series
+    now = _iso(datetime.now(tz))
+    return ({"batch_id": str(uuid.uuid4()), "device_id": device_id, "sent_at": now, "records": records,
+             "series": []},
+            {"batch_id": str(uuid.uuid4()), "device_id": device_id, "sent_at": now, "records": [],
+             "series": series})
 
 
 # --- CLI -----------------------------------------------------------------------------------------
@@ -204,7 +321,7 @@ def _load_state(path: Path) -> dict:
 
 
 def run(pair: dict, state_path: Path, *, repeat: int = 2, new_batch_id: bool = False, days: int = 3,
-        out=print) -> dict:
+        out=print, profile: str = "sdk") -> dict:
     """Pair if needed, send demo batches. Returns a summary used by tests."""
     state = _load_state(state_path)
     same_pc = state.get("fp") == pair["fp"] and state.get("host") == pair["host"] and state.get("port") == pair["port"]
@@ -220,7 +337,7 @@ def run(pair: dict, state_path: Path, *, repeat: int = 2, new_batch_id: bool = F
         state = {"host": pair["host"], "port": pair["port"], "fp": pair["fp"], "device_id": device_id,
                  "token": phone.token}
         state_path.write_text(json.dumps(state), encoding="utf-8")
-    records_batch, series_batch = demo_data(device_id, days=days)
+    records_batch, series_batch = demo_data(device_id, days=days, profile=profile)
     summary: dict = {"device_id": device_id, "records": [], "series": [], "new_batch_id": None}
     for i in range(repeat):
         res = phone.send(records_batch)
@@ -255,6 +372,8 @@ def main(argv=None) -> int:
     p.add_argument("--repeat", type=int, default=2, help="send each batch N times with the same batch_id")
     p.add_argument("--new-batch-id", action="store_true", help="resend the same records under a new batch_id")
     p.add_argument("--days", type=int, default=3)
+    p.add_argument("--profile", choices=PROFILES, default="sdk",
+                   help="data shape: sdk (Samsung Health Data SDK), hc (Health Connect), both")
     a = p.parse_args(argv)
     if a.pair_uri:
         pair = parse_pair_uri(a.pair_uri)
@@ -267,7 +386,7 @@ def main(argv=None) -> int:
     except (AttributeError, ValueError):
         pass
     try:
-        run(pair, Path(a.state), repeat=a.repeat, new_batch_id=a.new_batch_id, days=a.days)
+        run(pair, Path(a.state), repeat=a.repeat, new_batch_id=a.new_batch_id, days=a.days, profile=a.profile)
     except (PinError, HttpError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

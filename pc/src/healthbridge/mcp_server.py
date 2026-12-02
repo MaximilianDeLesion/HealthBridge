@@ -89,12 +89,14 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         sport: Annotated[str | None, Field(description="Filter by sport, substring match (e.g. swim, running)")] = None,
         limit: Limit = None,
     ) -> str:
-        """Workouts: id, sport, date, duration, distance, avg/max heart rate, calories; pace per 100 m for swimming."""
+        """Workouts: id, sport, date, duration, distance, avg/max heart rate, calories; swimming: pace per 100 m,
+        pool length and number of lengths (laps_count). Use get_workout for the lengths."""
         return run("get_workouts", from_, to, sport, limit)
 
     @server.tool(annotations=RO, structured_output=False)
     def get_workout(id: Annotated[str, Field(description="Workout id from get_workouts")]) -> str:
-        """Full workout record including laps and segments when present."""
+        """Full workout: totals, laps and segments. Pool swims: laps = pool lengths (duration_s, strokes, stroke
+        style, pace_s_per_100m) and swim_summary (pool length, lengths, by_stroke totals, rest_s)."""
         return run("get_workout", id)
 
     @server.tool(annotations=RO, structured_output=False)
@@ -110,7 +112,8 @@ def build_server(settings: Settings | None = None) -> MCPServer:
 
     @server.tool(annotations=RO, structured_output=False)
     def get_daily_summary(date: Annotated[str | None, Field(description="YYYY-MM-DD, default today")] = None) -> str:
-        """Day summary: steps, sleep, resting heart rate, heart rate, workouts, activity."""
+        """Day summary: steps, distance, active energy, sleep and sleep score, Energy score, resting heart rate,
+        heart rate, weight, workouts."""
         return run("get_daily_summary", date)
 
     @server.tool(annotations=RO, structured_output=False)

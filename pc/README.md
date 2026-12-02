@@ -45,7 +45,8 @@ uv run pytest -q
 ## MCP-инструменты (ТЗ P-9)
 `list_data_types`, `get_records`, `get_workouts`, `get_workout`, `get_series`, `get_daily_summary`,
 `get_period_summary`, `sync_status`. Ответы — компактный JSON, единицы в именах полей, не больше 200 элементов,
-длинные ряды прореживаются.
+длинные ряды прореживаются. `get_workout` у заплыва отдаёт отрезки (`laps`: длительность, гребки, стиль, темп на 100 м) и
+`swim_summary` (длина бассейна, число длин, итоги по стилям, отдых).
 
 ## Имитатор телефона
 Данные выдуманные. Удобно запускать с отдельной папкой данных, чтобы не смешивать с настоящими:
@@ -57,3 +58,6 @@ $uri = (uv run healthbridge pair --json | ConvertFrom-Json).uri
 uv run python tools/fake_phone.py --pair-uri $uri --repeat 2 --new-batch-id
 ```
 Второй и третий ответы показывают `accepted=0` или тот же результат — дублей нет.
+`--profile sdk` (по умолчанию) — данные в форме Samsung Health Data SDK: заплывы с отрезками (длины бассейна,
+гребки, стиль), сон с фазами, пульс; `--profile hc` — форма Health Connect; `--profile both` — оба сразу, чтобы
+увидеть дедупликацию по origin (копии записей Samsung Health из Health Connect MCP не показывает).
