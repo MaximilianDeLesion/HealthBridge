@@ -157,17 +157,20 @@ def connect_ro(path: Path) -> sqlite3.Connection:
 
 
 class Tx:
-    """BEGIN IMMEDIATE ... COMMIT/ROLLBACK for autocommit-mode connections."""
+    """BEGIN IMMEDIATE ... COMMIT/ROLLBACK for autocommit-mode connections.
 
-    def __init__(self, conn: sqlite3.Connection):
+    rollback=True always rolls back (dry run: everything is checked and counted, nothing stays)."""
+
+    def __init__(self, conn: sqlite3.Connection, rollback: bool = False):
         self.conn = conn
+        self.rollback = rollback
 
     def __enter__(self):
         self.conn.execute("BEGIN IMMEDIATE")
         return self.conn
 
     def __exit__(self, exc_type, exc, tb):
-        if exc_type is None:
+        if exc_type is None and not self.rollback:
             self.conn.execute("COMMIT")
         else:
             self.conn.execute("ROLLBACK")
@@ -183,3 +186,23 @@ def log(conn: sqlite3.Connection, step: str, level: str, code: str, message: str
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (now_iso(), now_ms(), step, level, code, message, batch_id, device_id),
     )
+    # The same line goes to receiver.log («Открыть журнал» in the tray): codes and counters, no health values.
+    import logging
+
+    lvl = {"warn": logging.WARNING, "error": logging.ERROR}.get(level, logging.INFO)
+    hint = CODE_HINTS.get(code)
+    logging.getLogger("healthbridge.journal").log(
+        lvl, "%s %s%s%s%s", step, code, f" batch={batch_id[:8]}" if batch_id else "",
+        f": {message}" if message else "", f" — {hint}" if hint else "")
+
+
+# Plain-language hints for the tray log (receiver.log); the phone shows its own Russian texts.
+CODE_HINTS = {
+    "unauthorized": "телефон не сопряжён или отозван: сопрягите заново («Сопрячь телефон…»)",
+    "forbidden_network": "запрос не из локальной сети этого ПК — отклонён",
+    "schema": "пакет или часть записей не прошли проверку формата",
+    "batch_too_large": "пакет больше лимита: уменьшите размер пакета на телефоне",
+    "unsupported_encoding": "тело не JSON или неизвестное сжатие",
+    "internal": "внутренняя ошибка приёмника — см. traceback выше",
+    "reconcile_refused": "сверка удалений отклонена: чтение на телефоне было неполным",
+}

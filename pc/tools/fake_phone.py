@@ -15,6 +15,12 @@ Profiles:
     python tools/fake_phone.py --pair-uri ... --repeat 1 --delete-last-workout --reconcile
 Deletions (PROTOCOL.md, «Удаления и сверка»): --delete-last-workout sends `deleted` for the newest workout,
 --reconcile sends `present` for workouts without the oldest one, so the PC hides both.
+
+Queue (PROTOCOL.md, «Очередь и повторы», S5) — the phone's outbox, to check that batches survive a switched-off PC
+and arrive without duplicates (pair first with a normal run, it keeps the token in --state):
+    python tools/fake_phone.py --pair-uri ... --queue %TEMP%/hb_queue --enqueue   # PC off: batches wait
+    python tools/fake_phone.py --pair-uri ... --queue %TEMP%/hb_queue             # PC on: the queue is sent
+--dry-run sends the demo batches to POST /v1/dry-run instead: the PC checks and counts, stores nothing.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ import random
 import ssl
 import sys
 import tempfile
+import time as _time
 import uuid
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -116,6 +123,9 @@ class Phone:
 
     def send(self, batch: dict) -> dict:
         return self.call("POST", "/v1/records", batch)
+
+    def dry_run(self, batch: dict) -> dict:
+        return self.call("POST", "/v1/dry-run", batch)
 
     def status(self) -> dict:
         return self.call("GET", "/v1/status")
@@ -338,6 +348,88 @@ def workout_deletions(records_batch: dict, delete_last: bool, reconcile: bool) -
     return deleted, present
 
 
+# --- outbox (the phone's queue) ------------------------------------------------------------------
+class Outbox:
+    """Queue of unsent batches, as on the phone (PROTOCOL.md «Очередь и повторы»): one file per batch, built once
+    (same batch_id on every retry), sent strictly in order, removed only after 200."""
+
+    def __init__(self, path):
+        self.dir = Path(path)
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def entries(self) -> list[Path]:
+        return sorted(self.dir.glob("*.json"))
+
+    def __len__(self) -> int:
+        return len(self.entries())
+
+    def put(self, batch: dict) -> None:
+        last = self.entries()
+        seq = int(last[-1].stem) + 1 if last else 1
+        tmp = self.dir / f"{seq:012d}.tmp"
+        tmp.write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.dir / f"{seq:012d}.json")
+
+    def drain(self, phone: "Phone", attempts: int = 3, pause_s: float = 2.0, sleep=_time.sleep) -> dict:
+        """Send in order. Network error / 5xx after `attempts` tries — stop, the batch stays; 401/409/pin — stop;
+        other 4xx — the batch is dropped (a retry would not help)."""
+        sent, dropped = [], []
+        for f in self.entries():
+            batch = json.loads(f.read_text(encoding="utf-8"))
+            pause, res, stop = pause_s, None, None
+            for i in range(attempts):
+                try:
+                    res = phone.send(batch)
+                    break
+                except PinError:
+                    return {"sent": sent, "dropped": dropped, "left": len(self), "stopped": "pin"}
+                except HttpError as e:
+                    if e.status in (401, 409):
+                        return {"sent": sent, "dropped": dropped, "left": len(self), "stopped": f"http_{e.status}"}
+                    if e.status < 500:
+                        dropped.append({"batch_id": batch["batch_id"], "status": e.status, "body": e.body})
+                        f.unlink()
+                        stop = "dropped"
+                        break
+                    stop = f"http_{e.status}"
+                except OSError as e:  # refused, timeout, unreachable: the PC is off
+                    stop = f"network ({type(e).__name__})"
+                if i < attempts - 1:
+                    sleep(pause)
+                    pause *= 2
+            if res is None:
+                if stop == "dropped":
+                    continue
+                return {"sent": sent, "dropped": dropped, "left": len(self), "stopped": stop}
+            f.unlink()
+            sent.append(res)
+        return {"sent": sent, "dropped": dropped, "left": 0, "stopped": None}
+
+
+def run_queue(pair: dict, state_path: Path, queue_dir: Path, *, enqueue: bool, days: int = 3, out=print,
+              profile: str = "sdk", attempts: int = 3, pause_s: float = 2.0) -> dict:
+    """--queue: optionally put the demo batches into the queue, then try to send the whole queue."""
+    state = _load_state(state_path)
+    if not state.get("token") or state.get("fp") != pair["fp"]:
+        raise SystemExit("not paired with this PC: run once without --queue first (PC on)")
+    box = Outbox(queue_dir)
+    if enqueue:
+        records_batch, series_batch = demo_data(state["device_id"], days=days, profile=profile)
+        box.put(records_batch)
+        box.put(series_batch)
+        out(f"queued 2 batches ({len(records_batch['records'])} records, "
+            f"{sum(len(s['points']) for s in series_batch['series'])} points); in queue: {len(box)}")
+    phone = Phone(pair["host"], pair["port"], pair["fp"], state["token"], timeout=10)
+    res = box.drain(phone, attempts=attempts, pause_s=pause_s)
+    for r in res["sent"]:
+        out(f"sent {r['batch_id'][:8]}: accepted={r['accepted']} duplicates={r['duplicates']} rejected={r['rejected']}")
+    if res["stopped"]:
+        out(f"PC not available ({res['stopped']}): {res['left']} batch(es) stay in the queue — run again when it is on")
+    else:
+        out("queue is empty: everything arrived")
+    return res
+
+
 # --- CLI -----------------------------------------------------------------------------------------
 def _load_state(path: Path) -> dict:
     try:
@@ -347,7 +439,8 @@ def _load_state(path: Path) -> dict:
 
 
 def run(pair: dict, state_path: Path, *, repeat: int = 2, new_batch_id: bool = False, days: int = 3,
-        out=print, profile: str = "sdk", delete_last: bool = False, reconcile: bool = False) -> dict:
+        out=print, profile: str = "sdk", delete_last: bool = False, reconcile: bool = False,
+        dry_run: bool = False) -> dict:
     """Pair if needed, send demo batches. Returns a summary used by tests."""
     state = _load_state(state_path)
     same_pc = state.get("fp") == pair["fp"] and state.get("host") == pair["host"] and state.get("port") == pair["port"]
@@ -365,6 +458,16 @@ def run(pair: dict, state_path: Path, *, repeat: int = 2, new_batch_id: bool = F
         state_path.write_text(json.dumps(state), encoding="utf-8")
     records_batch, series_batch = demo_data(device_id, days=days, profile=profile)
     summary: dict = {"device_id": device_id, "records": [], "series": [], "new_batch_id": None}
+    if dry_run:
+        if "dry_run" not in set(hello.get("features") or []):
+            raise SystemExit("receiver is outdated (no dry_run in /v1/hello features) — restart it; nothing sent")
+        for b in (records_batch, series_batch):
+            res = phone.dry_run(b)
+            summary["records" if b is records_batch else "series"].append(res)
+            out(f"dry run {b['batch_id'][:8]}: would accept={res['accepted']} duplicates={res['duplicates']} "
+                f"rejected={res['rejected']} (nothing stored)")
+        summary["status"] = phone.status()
+        return summary
     for i in range(repeat):
         res = phone.send(records_batch)
         summary["records"].append(res)
@@ -411,6 +514,9 @@ def main(argv=None) -> int:
     p.add_argument("--reconcile", action="store_true", help="then send a reconciliation without the oldest workout")
     p.add_argument("--profile", choices=PROFILES, default="sdk",
                    help="data shape: sdk (Samsung Health Data SDK), hc (Health Connect), both")
+    p.add_argument("--dry-run", action="store_true", help="send to POST /v1/dry-run: checked, nothing stored")
+    p.add_argument("--queue", help="outbox folder: send the queued batches in order (see --enqueue)")
+    p.add_argument("--enqueue", action="store_true", help="with --queue: first add the demo batches to the queue")
     a = p.parse_args(argv)
     if a.pair_uri:
         pair = parse_pair_uri(a.pair_uri)
@@ -423,8 +529,11 @@ def main(argv=None) -> int:
     except (AttributeError, ValueError):
         pass
     try:
+        if a.queue:
+            res = run_queue(pair, Path(a.state), Path(a.queue), enqueue=a.enqueue, days=a.days, profile=a.profile)
+            return 2 if res["stopped"] else 0
         run(pair, Path(a.state), repeat=a.repeat, new_batch_id=a.new_batch_id, days=a.days, profile=a.profile,
-            delete_last=a.delete_last_workout, reconcile=a.reconcile)
+            delete_last=a.delete_last_workout, reconcile=a.reconcile, dry_run=a.dry_run)
     except (PinError, HttpError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

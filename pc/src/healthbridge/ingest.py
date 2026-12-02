@@ -306,12 +306,19 @@ def check_batch(body, max_records: int, max_points: int) -> tuple[str, list, lis
 
 
 def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records: int = 500,
-                 max_points: int = 20000) -> dict:
-    """Validate and store one batch. Idempotent by batch_id."""
+                 max_points: int = 20000, dry_run: bool = False) -> dict:
+    """Validate and store one batch. Idempotent by batch_id.
+
+    dry_run=True (POST /v1/dry-run): the same checks and counts in a transaction that is rolled back —
+    nothing is stored, not even the batch_id; the response gets "dry_run": true."""
     batch_id, records, series = check_batch(body, max_records, max_points)
 
     stored = conn.execute("SELECT response_json FROM batches WHERE batch_id=?", (batch_id,)).fetchone()
     if stored is not None:
+        if dry_run:
+            log(conn, "dry_run", "info", "dry_run_ok", "batch_id already received, stored result returned",
+                batch_id, device_id)
+            return {**json.loads(stored["response_json"]), "dry_run": True}
         log(conn, "receive", "info", "batch_repeat", "same batch_id, stored result returned", batch_id, device_id)
         return json.loads(stored["response_json"])
 
@@ -330,7 +337,7 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
         if len(errors) < MAX_ERRORS:
             errors.append({"index": index, "key": key, "code": "schema", "message": message})
 
-    with Tx(conn):
+    with Tx(conn, rollback=dry_run):
         for i, r in enumerate(records):
             rtype = r.get("type") if isinstance(r, dict) and isinstance(r.get("type"), str) else "unknown"
             try:
@@ -447,6 +454,11 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
             (f"accepted={totals['accepted']} duplicates={totals['duplicates']} rejected={totals['rejected']}"
              f" updated={updated}{del_msg} types={types_msg}")[:1000],
             batch_id, device_id)
+    if dry_run:  # the log line above was rolled back together with the data
+        log(conn, "dry_run", "warn" if totals["rejected"] or n_refused else "info", "dry_run_ok",
+            (f"nothing stored: accepted={totals['accepted']} duplicates={totals['duplicates']}"
+             f" rejected={totals['rejected']}{del_msg} types={types_msg}")[:1000], batch_id, device_id)
+        return {**response, "dry_run": True}
     return response
 
 

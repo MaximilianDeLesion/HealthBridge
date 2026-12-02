@@ -1,4 +1,4 @@
-"""HTTPS receiver: /v1/hello, /v1/pair, /v1/records, /v1/status, /v1/log (docs/PROTOCOL.md)."""
+"""HTTPS receiver: /v1/hello, /v1/pair, /v1/records, /v1/dry-run, /v1/status, /v1/log (docs/PROTOCOL.md)."""
 
 from __future__ import annotations
 
@@ -40,25 +40,73 @@ def read_mcp_state(settings: Settings) -> dict:
         return {}
 
 
-# Optional v1 capabilities (PROTOCOL.md, GET /v1/hello): the phone sends deleted/present only when listed.
-FEATURES = ("deleted", "present")
+# Optional v1 capabilities (PROTOCOL.md, GET /v1/hello): the phone sends deleted/present only when listed,
+# and calls POST /v1/dry-run only when "dry_run" is listed.
+FEATURES = ("deleted", "present", "dry_run")
+PROBLEM_WINDOW_MS = 24 * 3600 * 1000
 
 
-def status_payload(conn, settings: Settings) -> dict:
-    counts: dict[str, int] = {}
-    for r in conn.execute("SELECT type, COUNT(*) AS n FROM records WHERE deleted_ms IS NULL GROUP BY type"):
-        counts[r["type"]] = r["n"]
-    for r in conn.execute("SELECT type, COUNT(*) AS n FROM series WHERE deleted_ms IS NULL GROUP BY type"):
-        counts[r["type"]] = counts.get(r["type"], 0) + r["n"]
-    last = conn.execute("SELECT MAX(received_ms) AS m FROM batches").fetchone()["m"]
-    total = conn.execute("SELECT COUNT(*) AS n FROM records WHERE deleted_ms IS NULL").fetchone()["n"]
-    return {
-        "receiver": "ok",
-        "last_receive_at": ms_to_iso(last),
-        "last_mcp_call_at": read_mcp_state(settings).get("last_call_at"),
-        "counts": counts,
-        "db_records": total,
+def mcp_installed() -> bool | None:
+    """The healthbridge server is in a Claude Desktop config (install-claude); None — no config found."""
+    from healthbridge.install_claude import SERVER_KEY, candidate_configs
+
+    seen = False
+    for path in candidate_configs():
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        seen = True
+        servers = cfg.get("mcpServers") if isinstance(cfg, dict) else None
+        if isinstance(servers, dict) and SERVER_KEY in servers:
+            return True
+    return False if seen else None
+
+
+def status_payload(conn, settings: Settings, device_id: str | None = None) -> dict:
+    """GET /v1/status (PROTOCOL.md): counts, the last batch of this device, MCP and journal state. No health values."""
+    from healthbridge.timeutil import now_ms
+
+    mcp_state = read_mcp_state(settings)
+    try:
+        size = settings.db_path.stat().st_size
+    except OSError:
+        size = None
+    out = {
+        "receiver": "ok", "version": __version__, "proto": PROTO, "name": settings.name,
+        "last_receive_at": None, "last_mcp_call_at": mcp_state.get("last_call_at"),
+        "counts": {}, "db_records": 0,
+        "db": {"ok": True, "error": None, "size_bytes": size},
+        "mcp": {"installed": mcp_installed(), "last_call_at": mcp_state.get("last_call_at"),
+                "last_tool": mcp_state.get("tool")},
+        "last_batch": None, "problems_24h": 0, "last_problem": None,
     }
+    try:
+        counts: dict[str, int] = {}
+        for r in conn.execute("SELECT type, COUNT(*) AS n FROM records WHERE deleted_ms IS NULL GROUP BY type"):
+            counts[r["type"]] = r["n"]
+        for r in conn.execute("SELECT type, COUNT(*) AS n FROM series WHERE deleted_ms IS NULL GROUP BY type"):
+            counts[r["type"]] = counts.get(r["type"], 0) + r["n"]
+        out["counts"] = counts
+        out["last_receive_at"] = ms_to_iso(conn.execute("SELECT MAX(received_ms) AS m FROM batches").fetchone()["m"])
+        out["db_records"] = conn.execute("SELECT COUNT(*) AS n FROM records WHERE deleted_ms IS NULL").fetchone()["n"]
+        if device_id is not None:
+            b = conn.execute("SELECT batch_id, received_ms, response_json FROM batches WHERE device_id=?"
+                             " ORDER BY received_ms DESC, rowid DESC LIMIT 1", (device_id,)).fetchone()
+            if b is not None:
+                resp = json.loads(b["response_json"])
+                out["last_batch"] = {"batch_id": b["batch_id"], "at": ms_to_iso(b["received_ms"]),
+                                     **{k: resp.get(k, 0) for k in ("accepted", "duplicates", "rejected")}}
+        since = now_ms() - PROBLEM_WINDOW_MS
+        out["problems_24h"] = conn.execute(
+            "SELECT COUNT(*) AS n FROM sync_log WHERE level IN ('warn','error') AND at_ms >= ?", (since,)).fetchone()["n"]
+        p = conn.execute("SELECT at, step, level, code, message FROM sync_log WHERE level IN ('warn','error')"
+                         " ORDER BY id DESC LIMIT 1").fetchone()
+        out["last_problem"] = dict(p) if p is not None else None
+    except Exception as exc:  # noqa: BLE001 — the phone shows it as step 10 «база на ПК не открывается»
+        logger.exception("status: database query failed")
+        out["db"] = {"ok": False, "error": type(exc).__name__, "size_bytes": size}
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -84,6 +132,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _error(self, e: HttpError) -> None:
+        if self.command == "POST" and not getattr(self, "_body_read", True):
+            self._skip_body()
         self._send(e.status, {"error": e.code, "message": e.message})
 
     def _token(self) -> str | None:
@@ -102,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         return device_id
 
     def _read_raw(self) -> bytes:
+        self._body_read = True
         limit = self.server.settings.get("max_body_bytes")
         if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
             chunks, total = [], 0
@@ -131,6 +182,25 @@ class Handler(BaseHTTPRequestHandler):
             self._drain(length)
             raise HttpError(413, "batch_too_large", f"body larger than {limit} bytes")
         return self.rfile.read(length) if length > 0 else b""
+
+    def _skip_body(self) -> None:
+        """An error before the body was read (401): read and drop it, so it is not taken for the next request."""
+        self._body_read = True
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length < 0 or length > DRAIN_LIMIT or "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            self.close_connection = True
+            return
+        try:
+            while length > 0:
+                chunk = self.rfile.read(min(length, 65536))
+                if not chunk:
+                    break
+                length -= len(chunk)
+        except OSError:
+            self.close_connection = True
 
     def _drain(self, length: int) -> None:
         """Read and drop an oversized body so the client gets the 413 instead of a TCP reset."""
@@ -171,6 +241,7 @@ class Handler(BaseHTTPRequestHandler):
     # --- dispatch ---------------------------------------------------------------------------------
     def _dispatch(self, method: str) -> None:
         self._path = urlsplit(self.path).path
+        self._body_read = method != "POST"
         try:
             client_ip = self.client_address[0]
             if not self.server.client_allowed(client_ip):
@@ -184,6 +255,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "/v1/hello"): self.hello,
                 ("POST", "/v1/pair"): self.pair,
                 ("POST", "/v1/records"): self.records,
+                ("POST", "/v1/dry-run"): self.dry_run,
                 ("GET", "/v1/status"): self.status,
                 ("GET", "/v1/log"): self.get_log,
             }.get((method, self._path.rstrip("/") or "/"))
@@ -230,6 +302,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"device_token": token, "device_id": body["device_id"]})
 
     def records(self) -> None:
+        self._ingest(dry_run=False)
+
+    def dry_run(self) -> None:
+        self._ingest(dry_run=True)
+
+    def _ingest(self, dry_run: bool) -> None:
         device_id = self._require_device()
         try:
             body = self._read_json()
@@ -247,17 +325,18 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.db_lock:
             try:
                 result = ingest_batch(self.server.db, body, device_id,
-                                      max_records=s.get("max_records"), max_points=s.get("max_points"))
+                                      max_records=s.get("max_records"), max_points=s.get("max_points"),
+                                      dry_run=dry_run)
             except BatchError as e:
-                log(self.server.db, "receive", "warn", e.code, e.message,
+                log(self.server.db, "dry_run" if dry_run else "receive", "warn", e.code, e.message,
                     batch_id if isinstance(batch_id, str) else None, device_id)
                 raise HttpError(e.status, e.code, e.message) from None
         self._send(200, result)
 
     def status(self) -> None:
-        self._require_device()
+        device_id = self._require_device()
         with self.server.db_lock:
-            payload = status_payload(self.server.db, self.server.settings)
+            payload = status_payload(self.server.db, self.server.settings, device_id)
         self._send(200, payload)
 
     def get_log(self) -> None:
