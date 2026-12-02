@@ -25,24 +25,37 @@ import java.time.format.DateTimeFormatter
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val store = SyncStore(applicationContext)
-        if (store.pc == null || !store.autoEnabled) return Result.success()
-        val report = try {
-            SyncRunner.run(applicationContext, dryRun = false, background = true)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "background sync failed: ${e.javaClass.simpleName}")
-            store.autoStatus = "${now()} — ошибка ${e.javaClass.simpleName}"
-            return retryOrGiveUp()
-        }
-        if (report == null) return Result.success() // идёт синхронизация с экрана
+        val log = BgLog.of(applicationContext)
         val via = when {
-            SyncScheduler.TAG_WIFI in tags -> "Wi-Fi"
+            SyncScheduler.TAG_WIFI in tags -> "работа Wi-Fi"
             SyncScheduler.TAG_PERIODIC in tags -> "по расписанию"
             SyncScheduler.TAG_FOLLOWUP in tags -> "повтор после Wi-Fi"
             else -> "фон"
         }
+        if (store.pc == null || !store.autoEnabled) {
+            log.add(via, "пропуск: автосинхронизация выключена или ПК не сопряжён")
+            return Result.success()
+        }
+        log.add(via, "запущена, попытка ${runAttemptCount + 1}; ${BgLog.network(applicationContext)}")
+        SyncService.ensure(applicationContext, via) // надёжный режим: служба могла быть остановлена системой
+        val report = try {
+            SyncRunner.run(applicationContext, dryRun = false, background = true)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            val reason = if (Build.VERSION.SDK_INT >= 31) " (причина ${stopReason})" else ""
+            log.add(via, "остановлена системой$reason")
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "background sync failed: ${e.javaClass.simpleName}")
+            store.autoStatus = "${now()} — ошибка ${e.javaClass.simpleName}"
+            log.add(via, "ошибка ${e.javaClass.simpleName}")
+            return retryOrGiveUp()
+        }
+        if (report == null) { // идёт синхронизация с экрана или из службы
+            log.add(via, "пропуск: уже идёт другая синхронизация")
+            return Result.success()
+        }
         store.autoStatus = "${now()} ($via) — ${shortText(report)}"
+        log.add(via, shortText(report) + if (report.retryLater && runAttemptCount + 1 < MAX_RETRIES) " Повтор позже." else "")
         Log.i(TAG, "background sync ok=${report.ok} pending=${report.pending} retry=${report.retryLater}")
         if (report.retryLater) return retryOrGiveUp()
         if (SyncScheduler.TAG_WIFI in tags) SyncScheduler.followUp(applicationContext)

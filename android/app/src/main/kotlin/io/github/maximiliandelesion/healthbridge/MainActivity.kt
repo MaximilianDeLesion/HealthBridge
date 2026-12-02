@@ -92,6 +92,9 @@ class MainActivity : ComponentActivity() {
             onBattery = { requestIgnoreBattery() },
             onAppSettings = { openAppSettings() },
             onLocalNetwork = { withLocalNetwork { syncViewModel.refreshAuto() } },
+            onReliable = { syncViewModel.setReliable(it); if (it) askNotifications(force = true) },
+            onCopyBgLog = { copyBgLog() },
+            onClearBgLog = { syncViewModel.clearBgLog() },
         )
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -104,8 +107,30 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshEnvironment()
-        syncViewModel.refreshAuto()
+        syncViewModel.ensureBackground()
         syncViewModel.syncOnOpen()
+        askNotifications(force = false)
+    }
+
+    private val notificationsLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        syncViewModel.refreshAuto()
+    }
+
+    /** Android 13+: без разрешения уведомление службы не видно (служба работает и так). Спрашиваем один раз. */
+    private fun askNotifications(force: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val store = io.github.maximiliandelesion.healthbridge.sync.SyncStore(this)
+        if (store.pc == null || !store.autoEnabled || !store.reliableEnabled) return
+        if (!force && store.notificationsAsked) return
+        store.notificationsAsked = true
+        notificationsLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun copyBgLog() {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("HealthBridge: журнал фона", syncViewModel.bgLogText()))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast("Журнал фона скопирован")
     }
 
     /**

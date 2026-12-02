@@ -45,6 +45,9 @@ class SyncActions(
     val onBattery: () -> Unit,
     val onAppSettings: () -> Unit,
     val onLocalNetwork: () -> Unit,
+    val onReliable: (Boolean) -> Unit,
+    val onCopyBgLog: () -> Unit,
+    val onClearBgLog: () -> Unit,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -147,6 +150,16 @@ private fun AutoSection(state: SyncUiState, actions: SyncActions) {
         Switch(checked = state.autoEnabled, onCheckedChange = actions.onAuto)
     }
     if (state.autoEnabled) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Синхронизировать в фоне надёжно: служба с уведомлением «HealthBridge: связь с ПК» сама замечает " +
+                    "домашний Wi-Fi" + if (state.reliableEnabled) (if (state.serviceRunning) " — работает" else " — не запущена") else "",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+            )
+            Switch(checked = state.reliableEnabled, onCheckedChange = actions.onReliable)
+        }
+    }
+    if (state.autoEnabled) {
         Text("Последняя фоновая попытка: ${state.autoStatus ?: "ещё не было"}", style = MaterialTheme.typography.bodySmall)
         Text(
             "Событие «Wi-Fi подключён»: ${state.wifiEventAt ?: "ещё не приходило"}; следующая проверка: ${state.nextCheckAt ?: "—"}",
@@ -158,6 +171,15 @@ private fun AutoSection(state: SyncUiState, actions: SyncActions) {
             "В очереди на телефоне пакетов: ${state.pending} — уйдут, когда ПК будет доступен.",
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+    if (state.autoEnabled) {
+        Text("Журнал фона (новые сверху):", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+        if (state.bgLog.isEmpty()) Text("пока пусто", style = MaterialTheme.typography.bodySmall)
+        state.bgLog.forEach { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = actions.onCopyBgLog) { Text("Скопировать журнал") }
+            OutlinedButton(onClick = actions.onClearBgLog) { Text("Очистить") }
+        }
     }
     if (!state.localNetworkOk) {
         Text(

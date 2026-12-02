@@ -42,20 +42,19 @@ object SyncScheduler {
     val FOLLOWUP_DELAY: Duration = Duration.ofMinutes(20)
     /** Минимум WorkManager. Дома прогон без новых данных — hello и readChanges, секунды. */
     val PERIOD: Duration = Duration.ofMinutes(15)
-    /** Сразу после успешной синхронизации (и пустой очереди) событие Wi-Fi новую не запускает. */
-    private val DEBOUNCE: Duration = Duration.ofMinutes(2)
 
     private val constraints: Constraints
         get() = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
 
     /** Включить или выключить расписание и слушатель сети по настройкам (вызывать при старте, после сопряжения…). */
-    fun ensure(context: Context) {
+    fun ensure(context: Context, source: String = "приложение", startService: Boolean = true) {
         val app = context.applicationContext
         val store = SyncStore(app)
         if (store.pc == null || !store.autoEnabled) {
             cancel(app)
             return
         }
+        if (startService) SyncService.ensure(app, source)
         val periodic = PeriodicWorkRequestBuilder<SyncWorker>(PERIOD.toMinutes(), TimeUnit.MINUTES)
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
@@ -73,9 +72,9 @@ object SyncScheduler {
         wm.cancelUniqueWork(WORK_PERIODIC)
         wm.cancelUniqueWork(WORK_FOLLOWUP)
         runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(pendingIntent(app)) }
+        SyncService.ensure(app, "выключение")
     }
 
-    /** Синхронизировать в фоне, как только будет Wi-Fi (событие сети, сопряжение). Вызывать не из главного потока. */
     /** Когда WorkManager запустит периодическую проверку (для экрана), или null. Не из главного потока. */
     fun nextPeriodicAt(context: Context): Instant? = runCatching {
         WorkManager.getInstance(context.applicationContext).getWorkInfosForUniqueWork(WORK_PERIODIC).get()
@@ -83,17 +82,20 @@ object SyncScheduler {
             ?.takeIf { it in 1 until Long.MAX_VALUE }?.let(Instant::ofEpochMilli)
     }.getOrNull()
 
-    fun syncSoon(context: Context, debounce: Boolean = true) {
+    /**
+     * Событие «Wi-Fi подключён»: синхронизировать через WorkManager. Без пауз «недавно синхронизировали» — прогон без
+     * новых данных дешёвый. Если работает служба (надёжный режим), она синхронизирует сама. Не из главного потока.
+     */
+    fun syncSoon(context: Context): String {
         val app = context.applicationContext
         val store = SyncStore(app)
-        if (store.pc == null || !store.autoEnabled) return
-        if (debounce && SyncRunner.outbox(app).size == 0 &&
-            store.lastOkAt?.let { Duration.between(it, Instant.now()) < DEBOUNCE } == true) return
+        if (store.pc == null || !store.autoEnabled) return "пропуск: автосинхронизация выключена"
+        if (SyncService.running) return "пропуск: синхронизирует служба"
         val wm = WorkManager.getInstance(app)
         // Уже идёт — не прерывать; ждёт повтора с паузой — заменить: сеть только что появилась.
         val running = runCatching { wm.getWorkInfosForUniqueWork(WORK_WIFI).get() }.getOrDefault(emptyList())
             .any { it.state == WorkInfo.State.RUNNING }
-        if (running) return
+        if (running) return "пропуск: работа Wi-Fi уже идёт"
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(constraints)
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
@@ -102,6 +104,7 @@ object SyncScheduler {
             .build()
         wm.enqueueUniqueWork(WORK_WIFI, ExistingWorkPolicy.REPLACE, req)
         Log.i(TAG, "sync scheduled on Wi-Fi")
+        return "поставлена работа Wi-Fi"
     }
 
     /** Ещё одна синхронизация через [FOLLOWUP_DELAY] после возвращения домой (после успешной по Wi-Fi). */
@@ -144,7 +147,8 @@ class NetworkReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             try {
-                SyncScheduler.syncSoon(context)
+                val decision = runCatching { SyncScheduler.syncSoon(context) }.getOrElse { "ошибка ${it.javaClass.simpleName}" }
+                BgLog.of(context).add("событие Wi-Fi", decision)
             } finally {
                 pending.finish()
             }
@@ -159,8 +163,12 @@ class NetworkReceiver : BroadcastReceiver() {
 /** После перезагрузки и обновления приложения слушатель сети нужно зарегистрировать заново. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            SyncScheduler.ensure(context)
+        val what = when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED -> "перезагрузка"
+            Intent.ACTION_MY_PACKAGE_REPLACED -> "обновление приложения"
+            else -> return
         }
+        BgLog.of(context).add(what, "расписание и слушатель Wi-Fi заново")
+        SyncScheduler.ensure(context, what)
     }
 }

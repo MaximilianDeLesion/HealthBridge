@@ -62,6 +62,16 @@ class SyncStore(context: Context) {
         get() = p.getBoolean("auto.enabled", true)
         set(v) = p.edit().putBoolean("auto.enabled", v).apply()
 
+    /** «Синхронизировать в фоне надёжно»: служба переднего плана с уведомлением (SyncService). */
+    var reliableEnabled: Boolean
+        get() = p.getBoolean("auto.reliable", true)
+        set(v) = p.edit().putBoolean("auto.reliable", v).apply()
+
+    /** Разрешение на уведомления уже спрашивали (один раз). */
+    var notificationsAsked: Boolean
+        get() = p.getBoolean("notif.asked", false)
+        set(v) = p.edit().putBoolean("notif.asked", v).apply()
+
     /** Итог последней фоновой попытки: время и короткий текст (без значений здоровья). */
     var autoStatus: String?
         get() = p.getString("auto.status", null)

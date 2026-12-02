@@ -51,6 +51,12 @@
     <!-- Ускоренная работа WorkManager на Android 11 и ниже идёт как служба переднего плана (синхронизация данных). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- «Синхронизировать в фоне надёжно»: служба связи с ПК (тип connectedDevice требует CHANGE_NETWORK_STATE),
+         пробуждение на время отправки, уведомление службы (Android 13+). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
         <!-- Health Connect (APK для Android 9–13 и системный модуль Android 14+) и Samsung Health. -->
@@ -113,6 +119,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".work.SyncService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

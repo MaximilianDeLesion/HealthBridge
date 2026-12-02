@@ -58,6 +58,11 @@ data class SyncUiState(
     /** Последнее событие «Wi-Fi подключён» и следующая проверка по расписанию — «дд.ММ ЧЧ:мм». */
     val wifiEventAt: String? = null,
     val nextCheckAt: String? = null,
+    /** «Синхронизировать в фоне надёжно» (служба переднего плана) и работает ли она сейчас. */
+    val reliableEnabled: Boolean = true,
+    val serviceRunning: Boolean = false,
+    /** Журнал фоновых попыток, новые сверху. */
+    val bgLog: List<String> = emptyList(),
 )
 
 class SyncViewModel(app: Application) : AndroidViewModel(app) {
@@ -95,6 +100,9 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
                 batteryOk = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: true,
                 localNetworkOk = lan,
                 wifiEventAt = store.wifiEventAt?.let(::fmt),
+                reliableEnabled = store.reliableEnabled,
+                serviceRunning = io.github.maximiliandelesion.healthbridge.work.SyncService.running,
+                bgLog = io.github.maximiliandelesion.healthbridge.work.BgLog.of(app).read().asReversed().take(BG_LOG_SHOWN),
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -115,8 +123,30 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         if (s.paired == null || !store.autoEnabled || !s.localNetworkOk || s.busy || SyncRunner.busy) return
         val recent = store.lastOkAt?.let { java.time.Duration.between(it, java.time.Instant.now()) < OPEN_SYNC_EVERY } == true
         if (recent && SyncRunner.outbox(getApplication()).size == 0) return
-        sync(dryRun = false)
+        launchBusy { runSync(dryRun = false, forceReconcile = false, source = "открытие приложения") }
     }
+
+    /** Открыли приложение: запустить службу надёжного режима (с экрана это разрешено всегда). */
+    fun ensureBackground() {
+        SyncScheduler.ensure(getApplication(), "открытие приложения")
+        refreshAuto()
+    }
+
+    fun setReliable(enabled: Boolean) {
+        store.reliableEnabled = enabled
+        SyncScheduler.ensure(getApplication(), "настройка")
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(500) // служба отмечается работающей в onCreate
+            refreshAuto()
+        }
+    }
+
+    fun clearBgLog() {
+        io.github.maximiliandelesion.healthbridge.work.BgLog.of(getApplication()).clear()
+        refreshAuto()
+    }
+
+    fun bgLogText(): String = io.github.maximiliandelesion.healthbridge.work.BgLog.of(getApplication()).read().joinToString("\n")
 
     fun setAuto(enabled: Boolean) {
         store.autoEnabled = enabled
@@ -235,10 +265,14 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sync(dryRun: Boolean, forceReconcile: Boolean = false) = launchBusy { runSync(dryRun, forceReconcile) }
 
-    private suspend fun runSync(dryRun: Boolean, forceReconcile: Boolean) {
+    private suspend fun runSync(dryRun: Boolean, forceReconcile: Boolean, source: String = "кнопка") {
         if (SyncRunner.busy) _state.update { it.copy(message = "Идёт фоновая синхронизация — подождите…") }
         val report = SyncRunner.run(getApplication(), dryRun, forceReconcile) { p -> _state.update { it.copy(progress = p) } }
             ?: return
+        if (!dryRun) {
+            io.github.maximiliandelesion.healthbridge.work.BgLog.of(getApplication())
+                .add(source, io.github.maximiliandelesion.healthbridge.work.SyncWorker.shortText(report))
+        }
         _state.update {
             it.copy(summary = report.summaryText(), message = when {
                 report.error != null -> report.error
@@ -253,6 +287,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         val OPEN_SYNC_EVERY: java.time.Duration = java.time.Duration.ofMinutes(5)
+        const val BG_LOG_SHOWN = 15
     }
 
     private fun describe(e: Exception): String = when (e) {
