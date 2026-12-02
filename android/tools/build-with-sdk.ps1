@@ -116,10 +116,14 @@ if ($NoSdk) {
 }
 
 # --- 4. Пути без не-ASCII символов ---
+# Своя папка сборки для каждой копии проекта (по хешу пути): копии не путают кэши друг друга.
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$repoHash = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($repoDir.ToLowerInvariant())) |
+    Select-Object -First 4 | ForEach-Object { $_.ToString('x2') }) -join '')
 $buildDir = $env:HEALTHBRIDGE_BUILD_DIR
-if (-not $buildDir) { $buildDir = Join-Path $env:LOCALAPPDATA 'HealthBridge-build' }
+if (-not $buildDir) { $buildDir = Join-Path $env:LOCALAPPDATA "HealthBridge-build\sdk-$repoHash" }
 if (Test-NonAscii $buildDir) {
-    $buildDir = Join-Path $env:SystemDrive 'HealthBridge-build'
+    $buildDir = Join-Path $env:SystemDrive "HealthBridge-build\sdk-$repoHash"
     Write-Host "    В пути профиля есть не-ASCII символы — папка сборки: $buildDir" -ForegroundColor Yellow
 }
 $env:HEALTHBRIDGE_BUILD_DIR = $buildDir
@@ -145,7 +149,8 @@ if (Test-NonAscii $repoDir) {
 $exitCode = 1
 try {
     Write-Step 'Собираю debug-APK (первая сборка скачивает Gradle и зависимости — несколько минут)'
-    $gradleArgs = @('--no-daemon', '--project-cache-dir', (Join-Path $buildDir 'gradle-cache'), 'assembleDebug')
+    # Буква subst может меняться от запуска к запуску — инкрементальная компиляция Kotlin этого не переносит.
+    $gradleArgs = @('--no-daemon', '-Pkotlin.incremental=false', '--project-cache-dir', (Join-Path $buildDir 'gradle-cache'), 'assembleDebug')
     if ($NoSdk) { $gradleArgs = @('-PnoSamsungSdk') + $gradleArgs }
     Push-Location $workDir
     try {
