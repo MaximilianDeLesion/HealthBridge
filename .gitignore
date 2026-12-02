@@ -1,0 +1,50 @@
+# --- Секреты и данные: никогда в git (ТЗ S-6) ---
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.env
+.env*
+secrets/
+/data/
+local.properties
+google-services.json
+
+# --- Android / Gradle ---
+.gradle/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+.idea/
+*.iml
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+
+# --- Системное ---
+desktop.ini
+Thumbs.db
+.DS_Store
+*.tmp
+~$*
+
+# --- Claude Code: локальные настройки ---
+.claude/settings.local.json
