@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import zlib
@@ -329,11 +330,14 @@ def setup_logging(settings: Settings) -> None:
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     fh = RotatingFileHandler(settings.log_dir / "receiver.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
-    sh = logging.StreamHandler()
-    sh.setFormatter(fmt)
+    handlers: list[logging.Handler] = [fh]
+    if sys.stderr is not None:  # pythonw (tray, autostart) has no console
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        handlers.append(sh)
     root = logging.getLogger("healthbridge")
     root.setLevel(logging.INFO)
-    root.handlers = [fh, sh]
+    root.handlers = handlers
 
 
 def write_state(settings: Settings, host: str, port: int) -> None:
@@ -350,21 +354,51 @@ def make_server(settings: Settings, host: str | None = None, port: int | None = 
     return ReceiverServer(settings, host, port, networks=networks)
 
 
+class Service:
+    """Receiver + mDNS announcement, serving in a background thread (console mode and tray)."""
+
+    def __init__(self, settings: Settings, host: str | None = None, port: int | None = None, *, mdns: bool = True):
+        self.settings = settings
+        self.srv = make_server(settings, host, port)
+        self.host, self.port = self.srv.server_address[:2]
+        write_state(settings, self.host, self.port)
+        self.fp = tls.fingerprint((settings.tls_dir / tls.CERT_FILE).read_bytes())
+        with self.srv.db_lock:
+            log(self.srv.db, "start", "info", "receiver_started", f"port={self.port}")
+        logger.info("receiver %s listening on %s:%s, cert sha256 %s", __version__, self.host, self.port, self.fp)
+        logger.info("LAN addresses: %s", ", ".join(netutil.lan_ipv4s()) or "none")
+        self.announcer = None
+        if mdns and settings.data.get("mdns", True):
+            from healthbridge.mdns import Announcer
+
+            self.announcer = Announcer(settings.name, self.port, self.fp).start()
+        self._thread = threading.Thread(target=self.srv.serve_forever, name="receiver", daemon=True)
+        self._thread.start()
+
+    def last_receive_ms(self) -> int | None:
+        with self.srv.db_lock:
+            return self.srv.db.execute("SELECT MAX(received_ms) AS m FROM batches").fetchone()["m"]
+
+    def alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def stop(self) -> None:
+        if self.announcer:
+            self.announcer.stop()
+        self.srv.shutdown()
+        self._thread.join(timeout=10)
+        self.srv.server_close()
+        logger.info("receiver stopped")
+
+
 def run(settings: Settings, host: str | None = None, port: int | None = None) -> int:
     setup_logging(settings)
-    srv = make_server(settings, host, port)
-    h, p = srv.server_address[:2]
-    write_state(settings, h, p)
-    fp = tls.fingerprint((settings.tls_dir / tls.CERT_FILE).read_bytes())
-    with srv.db_lock:
-        log(srv.db, "start", "info", "receiver_started", f"port={p}")
-    logger.info("receiver listening on %s:%s, cert sha256 %s", h, p, fp)
-    logger.info("LAN addresses: %s", ", ".join(netutil.lan_ipv4s()) or "none")
+    svc = Service(settings, host, port)
     try:
-        srv.serve_forever()
+        while svc.alive():
+            time.sleep(0.5)
     except KeyboardInterrupt:
         logger.info("stopping")
     finally:
-        srv.server_close()
+        svc.stop()
     return 0
-

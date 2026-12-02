@@ -14,6 +14,7 @@ DEFAULTS: dict = {
     "port": 8765,
     "bind": "0.0.0.0",
     "name": None,  # PC name shown to the phone; default: hostname
+    "mdns": True,  # announce _healthbridge._tcp (TZ P-2)
     "max_records": 500,
     "max_points": 20000,
     "max_body_bytes": 16 * 1024 * 1024,  # on the wire

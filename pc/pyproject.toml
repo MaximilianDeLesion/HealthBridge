@@ -1,6 +1,6 @@
 [project]
 name = "healthbridge"
-version = "0.2.0"
+version = "0.3.0"
 description = "HealthBridge PC side: HTTPS receiver for phone data, SQLite store, read-only MCP server for Claude Desktop"
 readme = "README.md"
 license = "MIT"
@@ -10,6 +10,9 @@ dependencies = [
     "cryptography>=42",
     "segno>=1.6",
     "ifaddr>=0.2",
+    "zeroconf>=0.140",
+    "pillow>=10",
+    "pystray>=0.19 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]

@@ -1,4 +1,4 @@
-"""Command line: healthbridge receiver | mcp | pair | devices | revoke | install-claude."""
+"""Command line: healthbridge receiver | tray | mcp | pair | devices | revoke | install-claude."""
 
 from __future__ import annotations
 
@@ -27,6 +27,12 @@ def cmd_receiver(args) -> int:
     return receiver.run(load_settings(), args.host, args.port)
 
 
+def cmd_tray(args) -> int:
+    from healthbridge import tray
+
+    return tray.run(load_settings())
+
+
 def cmd_mcp(args) -> int:
     from healthbridge import mcp_server
 
@@ -51,6 +57,17 @@ def cmd_pair(args) -> int:
     if args.json:
         print(json.dumps({"uri": uri, "host": host, "port": port, "fp": fp, "pair_key": key}))
         return 0
+    if args.window:
+        from healthbridge import pairwin
+
+        def paired_device() -> str | None:
+            device_id = auth.pair_key_used(conn, key)
+            if not device_id:
+                return None
+            row = conn.execute("SELECT name FROM devices WHERE device_id=?", (device_id,)).fetchone()
+            return (row["name"] if row else None) or device_id
+
+        return pairwin.show(uri, host, port, fp, key, settings.name, paired_device)
     if not args.no_qr:
         segno.make(uri, error="m").terminal(compact=True)
     print(f"Адрес:     {host}:{port}")
@@ -171,6 +188,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--port", type=int)
     r.set_defaults(fn=cmd_receiver)
 
+    t = sub.add_parser("tray", help="приёмник с иконкой в трее (автозапуск при входе в Windows)")
+    t.set_defaults(fn=cmd_tray)
+
     m = sub.add_parser("mcp", help="MCP-сервер по stdio (запускает Claude Desktop)")
     m.set_defaults(fn=cmd_mcp)
 
@@ -179,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--port", type=int)
     pa.add_argument("--no-wait", action="store_true", help="не ждать сопряжения")
     pa.add_argument("--no-qr", action="store_true", help="не рисовать QR-код")
+    pa.add_argument("--window", action="store_true", help="показать QR-код в окне (пункт «Сопрячь» в трее)")
     pa.add_argument("--json", action="store_true", help="вывести данные сопряжения JSON-строкой (для имитатора)")
     pa.set_defaults(fn=cmd_pair)
 

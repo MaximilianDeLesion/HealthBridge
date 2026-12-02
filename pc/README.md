@@ -24,11 +24,39 @@ uv run pytest -q
 `.python-version` = 3.13 (интерпретатор uv). Python из Microsoft Store не подходит: он работает в «песочнице» и
 перенаправляет запись в `%LOCALAPPDATA%`.
 
+## Автозапуск и иконка в трее (S4)
+Одной командой (из папки репозитория):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File pc	ools\hb.ps1 install-autostart
+```
+Она обновляет окружение (`uv sync`), кладёт ярлык `HealthBridge` в папку «Автозагрузка» и сразу запускает приёмник
+в трее (`pythonw`, без окна консоли). Ярлык запускает `%LOCALAPPDATA%\HealthBridgeutostart.pyw`: он ждёт, пока
+Google Диск подключит папку репозитория (до 15 минут), и стартует `healthbridge tray`. Ошибки лаунчера —
+в `%LOCALAPPDATA%\HealthBridgeutostart.log`, приёмника — в `%USERPROFILE%\HealthBridge\logseceiver.log`.
+
+Иконка: зелёная — работает и данные приходили за последние сутки; жёлтая — ждёт телефон (за сутки данных не было,
+или нет локальной сети, или не работает mDNS); красная — ошибка (например, порт 8765 занят другим приёмником).
+Меню: строка статуса, «Сопрячь телефон…» (окно с QR-кодом), «Открыть журнал», «Выход».
+Приёмник в трее и `hb.ps1 receiver` одновременно не работают — порт один.
+
+Выключить автозапуск и остановить приёмник в трее:
+```powershell
+powershell -ExecutionPolicy Bypass -File pc	ools\hb.ps1 uninstall-autostart
+```
+После обновления кода перезапустите приёмник: «Выход» в меню иконки и снова `hb.ps1 install-autostart`
+(или выйти и войти в Windows).
+
+Приёмник объявляет себя по mDNS (`_healthbridge._tcp`, ТЗ P-2): телефон находит ПК по отпечатку сертификата,
+даже если у ПК сменился IP. Выключить — `"mdns": false` в `config.json`. Брандмауэр Windows: для `pythonw.exe`
+разрешите доступ в частных сетях (TCP 8765 и UDP 5353 для mDNS).
+
 ## Команды
 | Команда | Что делает |
 |---|---|
-| `uv run healthbridge receiver` | HTTPS-приёмник на порту 8765; отвечает только клиентам из своих локальных подсетей |
-| `uv run healthbridge pair` | QR-код, одноразовый ключ (5 мин) и отпечаток сертификата; ждёт сопряжения |
+| `uv run healthbridge receiver` | HTTPS-приёмник на порту 8765 и объявление mDNS; отвечает только клиентам из своих локальных подсетей |
+| `uv run healthbridge tray` | то же с иконкой в трее (так его запускает автозапуск) |
+| `uv run healthbridge pair` | QR-код, одноразовый ключ (5 мин) и отпечаток сертификата; ждёт сопряжения (`--window` — в окне) |
 | `uv run healthbridge devices` | сопряжённые устройства |
 | `uv run healthbridge revoke <device_id>` | отозвать устройство (`--all` — все, `--purge` — удалить и его данные) |
 | `uv run healthbridge install-claude` | прописать MCP-сервер в конфиг Claude Desktop (с резервной копией; `--dry-run` — только показать) |
@@ -45,7 +73,7 @@ uv run pytest -q
 
 `config.json` (все поля необязательны):
 ```json
-{"port": 8765, "max_records": 500, "max_points": 20000,
+{"port": 8765, "mdns": true, "max_records": 500, "max_points": 20000,
  "mcp": {"max_items": 200, "allowed_types": null, "denied_types": ["weight"]}}
 ```
 `mcp.allowed_types` / `mcp.denied_types` — какие типы данных MCP-сервер вправе отдавать Claude (ТЗ S-3).
