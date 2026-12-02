@@ -16,11 +16,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.maximiliandelesion.healthbridge.ui.CatalogActions
 import io.github.maximiliandelesion.healthbridge.ui.CatalogScreen
 import io.github.maximiliandelesion.healthbridge.ui.CatalogViewModel
+import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkReportFormatter
 import io.github.maximiliandelesion.healthbridge.ui.HealthBridgeTheme
+import io.github.maximiliandelesion.healthbridge.ui.SdkProbeActions
+import io.github.maximiliandelesion.healthbridge.ui.SdkProbeViewModel
 import io.github.maximiliandelesion.healthbridge.ui.clipboardReport
 
 class MainActivity : ComponentActivity() {
     private val viewModel: CatalogViewModel by viewModels()
+    private val sdkViewModel: SdkProbeViewModel by viewModels()
 
     private val permissionsLauncher = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract()
@@ -39,9 +43,17 @@ class MainActivity : ComponentActivity() {
             onInstallHealthConnect = { openHealthConnectStore() },
             onOpenHealthConnectSettings = { openHealthConnectSettings() },
         )
+        val sdkActions = SdkProbeActions(
+            onConnect = { sdkViewModel.connect() },
+            onRequestPermissions = { sdkViewModel.requestPermissions(this) },
+            onResolve = { if (!sdkViewModel.resolve(this)) toast("У этой ошибки нет автоматического решения") },
+            onScan = { sdkViewModel.scan() },
+            onCopyReport = { copySdkReport() },
+        )
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
-            HealthBridgeTheme { CatalogScreen(state, actions) }
+            val sdkState by sdkViewModel.state.collectAsStateWithLifecycle()
+            HealthBridgeTheme { CatalogScreen(state, actions, sdkState, sdkActions) }
         }
     }
 
@@ -69,6 +81,14 @@ class MainActivity : ComponentActivity() {
         clipboard.setPrimaryClip(ClipData.newPlainText("HealthBridge: отчёт каталога", text))
         // На Android 13+ система сама показывает подтверждение копирования.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast("Отчёт каталога скопирован")
+    }
+
+    private fun copySdkReport() {
+        val catalog = viewModel.state.value
+        val report = sdkViewModel.state.value.toReport(catalog.appVersion, catalog.device, catalog.samsungHealth)
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("HealthBridge: отчёт SDK", SdkReportFormatter.toClipboardText(report)))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast("Отчёт SDK скопирован")
     }
 
     private fun openHealthConnectStore() {

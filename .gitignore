@@ -16,6 +16,9 @@ secrets/
 /data/
 local.properties
 google-services.json
+# Samsung Health Data SDK: распространять нельзя, AAR кладётся вручную (см. README)
+android/libs/*.aar
+samsung-health-data-*.zip
 
 # --- Android / Gradle ---
 .gradle/

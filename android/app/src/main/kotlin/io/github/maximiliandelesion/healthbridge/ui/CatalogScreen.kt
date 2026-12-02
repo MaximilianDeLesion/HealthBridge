@@ -24,7 +24,6 @@ import androidx.compose.ui.unit.dp
 import io.github.maximiliandelesion.healthbridge.report.Category
 import io.github.maximiliandelesion.healthbridge.report.HcStatus
 import io.github.maximiliandelesion.healthbridge.report.ReportFormatter
-import io.github.maximiliandelesion.healthbridge.report.SamsungHealthInfo
 import io.github.maximiliandelesion.healthbridge.report.TypeStatus
 
 class CatalogActions(
@@ -37,7 +36,12 @@ class CatalogActions(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CatalogScreen(state: CatalogUiState, actions: CatalogActions) {
+fun CatalogScreen(
+    state: CatalogUiState,
+    actions: CatalogActions,
+    sdkState: SdkProbeUiState,
+    sdkActions: SdkProbeActions,
+) {
     Scaffold(topBar = { TopAppBar(title = { Text("Каталог данных") }) }) { padding ->
         LazyColumn(
             modifier = Modifier.padding(padding),
@@ -46,7 +50,7 @@ fun CatalogScreen(state: CatalogUiState, actions: CatalogActions) {
         ) {
             item { DeviceCard(state) }
             item { HealthConnectCard(state, actions) }
-            item { SamsungHealthCard(state.samsungHealth) }
+            item { SdkProbeCard(state.samsungHealth, sdkState, sdkActions) }
             item { ScanCard(state, actions) }
             val types = state.types
             if (types != null) {
@@ -130,30 +134,6 @@ private fun grant(v: Boolean?) = when (v) {
     true -> "разрешено"
     false -> "не разрешено"
     null -> "функция недоступна"
-}
-
-@Composable
-private fun SamsungHealthCard(sh: SamsungHealthInfo?) {
-    sh ?: return
-    SectionCard("Samsung Health Data SDK") {
-        if (sh.installed) {
-            Text("Samsung Health установлен: ${sh.versionName} (код ${sh.versionCode})")
-            if (sh.enabled == false) Text("Приложение отключено в настройках")
-            Text(
-                "Для Data SDK нужна версия ≥ ${sh.dataSdkMinVersion}: " + when (sh.meetsDataSdkMinVersion) {
-                    true -> "подходит"
-                    false -> "слишком старая"
-                    null -> "не удалось сравнить"
-                }
-            )
-        } else {
-            Text("Samsung Health не установлен")
-        }
-        Text(
-            "Сам SDK пока не проверяется: для этого нужна библиотека Samsung и режим разработчика в Samsung Health.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
 }
 
 @Composable

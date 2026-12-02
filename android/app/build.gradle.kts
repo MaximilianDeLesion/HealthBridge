@@ -6,6 +6,16 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// Samsung Health Data SDK — необязательная часть сборки (ТЗ A-2).
+// AAR пользователь скачивает сам и кладёт в android/libs/ (в git не попадает: условия Samsung не разрешают
+// распространять SDK). Нет AAR (CI) или задан -PnoSamsungSdk — собирается APK без SDK с заглушкой пробы.
+val samsungSdkAar: File? = rootProject.file("libs")
+    .listFiles { f -> f.isFile && f.name.startsWith("samsung-health-data-api") && f.name.endsWith(".aar") }
+    ?.maxByOrNull { it.name }
+    ?.takeUnless { providers.gradleProperty("noSamsungSdk").isPresent }
+val withSamsungSdk = samsungSdkAar != null
+logger.lifecycle("HealthBridge: Samsung Health Data SDK " + (samsungSdkAar?.let { "включён (${it.name})" } ?: "не включён"))
+
 android {
     namespace = "io.github.maximiliandelesion.healthbridge"
     // Compose из BOM 2026.11 требует compileSdk не ниже 37.1.
@@ -17,10 +27,11 @@ android {
 
     defaultConfig {
         applicationId = "io.github.maximiliandelesion.healthbridge"
-        minSdk = 28
+        // SDK Samsung требует API 29; сборка без SDK остаётся на minSdk 28 (ТЗ).
+        minSdk = if (withSamsungSdk) 29 else 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -36,7 +47,13 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
+
+    defaultConfig.buildConfigField("boolean", "SAMSUNG_SDK", withSamsungSdk.toString())
+
+    sourceSets.getByName("main").kotlin.directories +=
+        if (withSamsungSdk) "src/samsungSdk/kotlin" else "src/noSamsungSdk/kotlin"
 }
 
 kotlin {
@@ -61,6 +78,14 @@ dependencies {
     implementation(libs.androidx.health.connect.client)
     implementation(libs.kotlinx.serialization.json)
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    if (samsungSdkAar != null) {
+        implementation(files(samsungSdkAar))
+        // Зависимости, которые AAR не объявляет сам (видно по ссылкам в classes.jar).
+        implementation(libs.gson)
+        implementation(libs.kotlin.parcelize.runtime)
+        implementation(libs.kotlinx.coroutines.android)
+    }
 
     testImplementation(libs.junit)
 }
