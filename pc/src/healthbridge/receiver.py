@@ -40,12 +40,12 @@ def read_mcp_state(settings: Settings) -> dict:
 
 def status_payload(conn, settings: Settings) -> dict:
     counts: dict[str, int] = {}
-    for r in conn.execute("SELECT type, COUNT(*) AS n FROM records GROUP BY type"):
+    for r in conn.execute("SELECT type, COUNT(*) AS n FROM records WHERE deleted_ms IS NULL GROUP BY type"):
         counts[r["type"]] = r["n"]
-    for r in conn.execute("SELECT type, COUNT(*) AS n FROM series GROUP BY type"):
+    for r in conn.execute("SELECT type, COUNT(*) AS n FROM series WHERE deleted_ms IS NULL GROUP BY type"):
         counts[r["type"]] = counts.get(r["type"], 0) + r["n"]
     last = conn.execute("SELECT MAX(received_ms) AS m FROM batches").fetchone()["m"]
-    total = conn.execute("SELECT COUNT(*) AS n FROM records").fetchone()["n"]
+    total = conn.execute("SELECT COUNT(*) AS n FROM records WHERE deleted_ms IS NULL").fetchone()["n"]
     return {
         "receiver": "ok",
         "last_receive_at": ms_to_iso(last),

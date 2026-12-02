@@ -100,6 +100,38 @@ def cmd_revoke(args) -> int:
     return 0
 
 
+def cmd_purge_deleted(args) -> int:
+    from healthbridge.ingest import deleted_summary, purge_deleted
+    from healthbridge.timeutil import now_ms
+
+    conn = connect_rw(load_settings().db_path)
+    before = now_ms() - int(args.older_than) * 86_400_000
+    summary = deleted_summary(conn, before)
+    n = sum(summary["records"].values())
+    if not n and not summary["points"]:
+        print("Удалённых записей нет — очищать нечего.")
+        return 0
+    print("Записи, удалённые в источнике" + (f" более {args.older_than} дн. назад" if args.older_than else "")
+          + " (сейчас скрыты от MCP):")
+    for t, c in summary["records"].items():
+        print(f"  {t}: {c}")
+    print(f"  точек рядов: {summary['points']}")
+    if args.dry_run:
+        print("--dry-run: ничего не удалено.")
+        return 0
+    if not args.yes:
+        try:
+            answer = input("Удалить их из хранилища безвозвратно? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes", "д", "да"):
+            print("Отменено.")
+            return 1
+    purge_deleted(conn, before)
+    print(f"Удалено записей: {n}, точек рядов: {summary['points']}.")
+    return 0
+
+
 def cmd_install_claude(args) -> int:
     from healthbridge import install_claude as ic
 
@@ -158,6 +190,13 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--all", action="store_true", help="отозвать все устройства")
     rv.add_argument("--purge", action="store_true", help="удалить и данные, присланные устройством")
     rv.set_defaults(fn=cmd_revoke)
+
+    pd = sub.add_parser("purge-deleted", help="окончательно удалить записи, удалённые в источнике (сейчас скрыты)")
+    pd.add_argument("--older-than", type=int, default=0, metavar="DAYS",
+                    help="только удалённые больше DAYS дней назад (по умолчанию все)")
+    pd.add_argument("--dry-run", action="store_true", help="показать, что будет удалено, ничего не менять")
+    pd.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждение")
+    pd.set_defaults(fn=cmd_purge_deleted)
 
     ic = sub.add_parser("install-claude", help="прописать MCP-сервер в конфигурацию Claude Desktop")
     ic.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждение")

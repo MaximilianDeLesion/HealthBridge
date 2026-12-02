@@ -12,6 +12,7 @@ import sqlite3
 from datetime import date, timedelta
 
 from healthbridge.config import Settings
+from healthbridge.db import has_column
 from healthbridge.timeutil import (
     TimeError, day_bounds_ms, ms_to_iso, now_ms, parse_bound, parse_date,
 )
@@ -128,6 +129,9 @@ class Queries:
         self.settings = settings
         self.max_items = int(settings.mcp.get("max_items") or 200)
         self._sdk_types: list[str] | None = None
+        # soft delete (PROTOCOL.md, «Удаления и сверка»); a v1 store without the column has nothing deleted
+        self._live = "deleted_ms IS NULL" if has_column(conn, "records", "deleted_ms") else "1=1"
+        self._live_s = "deleted_ms IS NULL" if has_column(conn, "series", "deleted_ms") else "1=1"
 
     # --- helpers ----------------------------------------------------------------------------------
     def allowed(self, t: str) -> bool:
@@ -165,12 +169,13 @@ class Queries:
         if self._sdk_types is None:
             self._sdk_types = [r[0] for r in self.conn.execute(
                 "SELECT DISTINCT type FROM records WHERE source = ?", (PREFERRED_SOURCE,))]
-        if not self._sdk_types:
-            return "1=1", []
         a = f"{alias}." if alias else ""
+        live = f"{a}{self._live}" if self._live != "1=1" else "1=1"
+        if not self._sdk_types:
+            return live, []
         o = ",".join("?" * len(SAMSUNG_ORIGINS))
         t = ",".join("?" * len(self._sdk_types))
-        return (f"NOT ({a}source = 'health_connect' AND COALESCE({a}origin_app, '') IN ({o})"
+        return (f"{live} AND NOT ({a}source = 'health_connect' AND COALESCE({a}origin_app, '') IN ({o})"
                 f" AND {a}type IN ({t}))", [*SAMSUNG_ORIGINS, *self._sdk_types])
 
     def _check_type(self, t) -> str:
@@ -193,7 +198,7 @@ class Queries:
                             "to": ms_to_iso(r["hi"]), "sources": sorted(r["src"].split(","))})
         for r in self.conn.execute(
             "SELECT type, COUNT(*) n, MIN(t_ms) lo, MAX(t_ms) hi, MAX(unit) unit,"
-            " GROUP_CONCAT(DISTINCT source) src FROM series GROUP BY type ORDER BY type"
+            f" GROUP_CONCAT(DISTINCT source) src FROM series WHERE {self._live_s} GROUP BY type ORDER BY type"
         ):
             if self.allowed(r["type"]):
                 out.append(_compact({"type": r["type"], "kind": "series", "count": r["n"],
@@ -278,10 +283,11 @@ class Queries:
         sql = ('SELECT r.*, w.sport, w.duration_s, w.distance_m, w.avg_hr_bpm, w.max_hr_bpm, w.energy_kcal,'
                " w.pace_s_per_100m, w.laps_json, w.segments_json FROM records r JOIN workouts w ON w.record_id = r.id")
         sid = str(id).strip()
+        vis, va = self._visible("r")
         if sid.isdigit():
-            row = self.conn.execute(sql + " WHERE r.id = ?", (int(sid),)).fetchone()
+            row = self.conn.execute(sql + f" WHERE r.id = ? AND {vis}", (int(sid), *va)).fetchone()
         else:
-            row = self.conn.execute(sql + " WHERE r.rec_id = ? ORDER BY r.id LIMIT 1", (sid,)).fetchone()
+            row = self.conn.execute(sql + f" WHERE r.rec_id = ? AND {vis} ORDER BY r.id LIMIT 1", (sid, *va)).fetchone()
         if row is None:
             raise QueryError(f"workout {id!r} not found; ids come from get_workouts")
         values = json.loads(row["values_json"])
@@ -315,7 +321,8 @@ class Queries:
         if self.allowed("exercise_heart_rate"):
             ex = self.conn.execute(
                 "SELECT COUNT(value) n, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
-                " WHERE type='exercise_heart_rate' AND ref = ? AND value IS NOT NULL", (row["rec_id"],),
+                f" WHERE type='exercise_heart_rate' AND source = ? AND ref = ? AND value IS NOT NULL AND {self._live_s}",
+                (row["source"], row["rec_id"]),
             ).fetchone()
         if ex is not None and ex["n"]:
             res["heart_rate_series"] = _compact({"type": "exercise_heart_rate", "points": ex["n"],
@@ -323,7 +330,7 @@ class Queries:
         elif self.allowed("heart_rate") and row["end_ms"]:
             hr = self.conn.execute(
                 "SELECT COUNT(value) n, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
-                " WHERE type='heart_rate' AND t_ms >= ? AND t_ms <= ? AND value IS NOT NULL",
+                f" WHERE type='heart_rate' AND t_ms >= ? AND t_ms <= ? AND value IS NOT NULL AND {self._live_s}",
                 (row["start_ms"], row["end_ms"]),
             ).fetchone()
             if hr["n"]:
@@ -333,9 +340,10 @@ class Queries:
 
     def get_series(self, type, frm=None, to=None, step_sec=None) -> dict:
         t = self._check_type(type)
-        last = self.conn.execute("SELECT MAX(t_ms) m FROM series WHERE type=?", (t,)).fetchone()["m"]
+        last = self.conn.execute(f"SELECT MAX(t_ms) m FROM series WHERE type=? AND {self._live_s}",
+                                 (t,)).fetchone()["m"]
         if last is None:
-            known = [r["type"] for r in self.conn.execute("SELECT DISTINCT type FROM series")]
+            known = [r["type"] for r in self.conn.execute(f"SELECT DISTINCT type FROM series WHERE {self._live_s}")]
             raise QueryError(f"no series of type '{t}'; series types: {known}")
         lo, hi = self._range(frm, to, default_days=1, anchor_ms=last)
         span = max(hi - lo, 1000)
@@ -349,7 +357,7 @@ class Queries:
         rows = self.conn.execute(
             "SELECT (t_ms / ?) b, MIN(t_ms) t0, AVG(value) a, MIN(value) mn, MAX(value) mx, COUNT(value) n,"
             " MAX(unit) unit FROM series WHERE type=? AND t_ms >= ? AND t_ms < ? AND value IS NOT NULL"
-            " GROUP BY b ORDER BY b LIMIT ?",
+            f" AND {self._live_s} GROUP BY b ORDER BY b LIMIT ?",
             (step_ms, t, lo, hi, self.max_items + 1),
         ).fetchall()
         unit = next((r["unit"] for r in rows if r["unit"]), None)
@@ -409,13 +417,14 @@ class Queries:
                 put(r["k"], "weight_kg" if day else "weight_avg_kg", r["a"])
         if self.allowed("energy_score"):
             for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.score')) a FROM records"
-                       " WHERE type='energy_score' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                       f" WHERE type='energy_score' AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY k",
+                       (lo, hi, *va)):
                 put(r["k"], "energy_score" if day else "energy_score_avg", r["a"])
         if self.allowed("heart_rate"):
             kt = _local_key("t_ms", group_by)
             for r in q(f"SELECT {kt} k, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
-                       " WHERE type='heart_rate' AND t_ms >= ? AND t_ms < ? AND value IS NOT NULL GROUP BY k",
-                       (lo, hi)):
+                       " WHERE type='heart_rate' AND t_ms >= ? AND t_ms < ? AND value IS NOT NULL"
+                       f" AND {self._live_s} GROUP BY k", (lo, hi)):
                 put(r["k"], "hr_avg_bpm", r["a"])
                 put(r["k"], "hr_min_bpm", r["mn"])
                 put(r["k"], "hr_max_bpm", r["mx"])
@@ -490,12 +499,15 @@ class Queries:
 
     def sync_status(self) -> dict:
         counts: dict[str, int] = {}
-        for r in self.conn.execute("SELECT type, COUNT(*) n FROM records GROUP BY type"):
+        for r in self.conn.execute(f"SELECT type, COUNT(*) n FROM records WHERE {self._live} GROUP BY type"):
             if self.allowed(r["type"]):
                 counts[r["type"]] = r["n"]
-        for r in self.conn.execute("SELECT type, COUNT(*) n FROM series GROUP BY type"):
+        for r in self.conn.execute(f"SELECT type, COUNT(*) n FROM series WHERE {self._live_s} GROUP BY type"):
             if self.allowed(r["type"]):
                 counts[r["type"]] = counts.get(r["type"], 0) + r["n"]
+        deleted = 0
+        if self._live != "1=1":
+            deleted = self.conn.execute("SELECT COUNT(*) n FROM records WHERE deleted_ms IS NOT NULL").fetchone()["n"]
         last = self.conn.execute("SELECT MAX(received_ms) m, COUNT(*) n FROM batches").fetchone()
         devices = [_compact({"name": r["name"], "last_seen_at": r["last_seen_at"],
                              "revoked": True if r["revoked_at"] else None})
@@ -508,6 +520,7 @@ class Queries:
             "last_sync_at": ms_to_iso(last["m"]),
             "batches_total": last["n"],
             "counts": counts,
+            "deleted_records_hidden": deleted,
             "devices": devices,
             "problems_24h": problems,
         }

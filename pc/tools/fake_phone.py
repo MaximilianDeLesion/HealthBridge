@@ -12,6 +12,9 @@ Profiles:
 
     python tools/fake_phone.py --pair-uri "healthbridge://pair?h=...&p=8765&fp=...&k=...&n=PC"
     python tools/fake_phone.py --pair-uri ... --repeat 2 --new-batch-id --profile both
+    python tools/fake_phone.py --pair-uri ... --repeat 1 --delete-last-workout --reconcile
+Deletions (PROTOCOL.md, «Удаления и сверка»): --delete-last-workout sends `deleted` for the newest workout,
+--reconcile sends `present` for workouts without the oldest one, so the PC hides both.
 """
 
 from __future__ import annotations
@@ -312,6 +315,29 @@ def sdk_demo_data(device_id: str, days: int = 3, today=None, seed: int = 7, with
              "series": series})
 
 
+def deletion_batch(device_id: str, deleted=(), present=()) -> dict:
+    """A batch with only deletions / reconciliation (records and series empty)."""
+    return {"batch_id": str(uuid.uuid4()), "device_id": device_id, "sent_at": _iso(datetime.now().astimezone()),
+            "records": [], "series": [], "deleted": list(deleted), "present": list(present)}
+
+
+def workout_deletions(records_batch: dict, delete_last: bool, reconcile: bool) -> tuple[list, list]:
+    """Demo deletions: the newest workout by key; reconciliation without the oldest workout."""
+    ws = sorted((r for r in records_batch["records"] if r["type"] == "exercise_session"), key=lambda r: r["start"])
+    deleted, present = [], []
+    if delete_last and ws:
+        deleted.append({"source": ws[-1]["source"], "type": "exercise_session", "id": ws[-1]["id"]})
+    if reconcile and ws:
+        by_source: dict[str, list] = {}
+        for r in ws:
+            by_source.setdefault(r["source"], []).append(r)
+        for src, items in by_source.items():
+            lo = datetime.fromisoformat(items[0]["start"]) - timedelta(minutes=1)
+            present.append({"source": src, "type": "exercise_session", "from": _iso(lo),
+                            "to": _iso(datetime.now().astimezone()), "ids": [r["id"] for r in items[1:]]})
+    return deleted, present
+
+
 # --- CLI -----------------------------------------------------------------------------------------
 def _load_state(path: Path) -> dict:
     try:
@@ -321,7 +347,7 @@ def _load_state(path: Path) -> dict:
 
 
 def run(pair: dict, state_path: Path, *, repeat: int = 2, new_batch_id: bool = False, days: int = 3,
-        out=print, profile: str = "sdk") -> dict:
+        out=print, profile: str = "sdk", delete_last: bool = False, reconcile: bool = False) -> dict:
     """Pair if needed, send demo batches. Returns a summary used by tests."""
     state = _load_state(state_path)
     same_pc = state.get("fp") == pair["fp"] and state.get("host") == pair["host"] and state.get("port") == pair["port"]
@@ -355,6 +381,11 @@ def run(pair: dict, state_path: Path, *, repeat: int = 2, new_batch_id: bool = F
         summary["new_batch_id"] = res
         out(f"same records, new batch_id {again['batch_id'][:8]}: accepted={res['accepted']} "
             f"duplicates={res['duplicates']} rejected={res['rejected']}")
+    if delete_last or reconcile:
+        deleted, present = workout_deletions(records_batch, delete_last, reconcile)
+        res = phone.send(deletion_batch(device_id, deleted, present))
+        summary["deletions"] = res
+        out(f"deletions: deleted={res.get('deleted')} unknown={res.get('deleted_unknown')} errors={res['errors']}")
     summary["status"] = phone.status()
     out(f"status: db_records={summary['status']['db_records']} counts={summary['status']['counts']}")
     return summary
@@ -372,6 +403,8 @@ def main(argv=None) -> int:
     p.add_argument("--repeat", type=int, default=2, help="send each batch N times with the same batch_id")
     p.add_argument("--new-batch-id", action="store_true", help="resend the same records under a new batch_id")
     p.add_argument("--days", type=int, default=3)
+    p.add_argument("--delete-last-workout", action="store_true", help="then send a deletion of the newest workout")
+    p.add_argument("--reconcile", action="store_true", help="then send a reconciliation without the oldest workout")
     p.add_argument("--profile", choices=PROFILES, default="sdk",
                    help="data shape: sdk (Samsung Health Data SDK), hc (Health Connect), both")
     a = p.parse_args(argv)
@@ -386,7 +419,8 @@ def main(argv=None) -> int:
     except (AttributeError, ValueError):
         pass
     try:
-        run(pair, Path(a.state), repeat=a.repeat, new_batch_id=a.new_batch_id, days=a.days, profile=a.profile)
+        run(pair, Path(a.state), repeat=a.repeat, new_batch_id=a.new_batch_id, days=a.days, profile=a.profile,
+            delete_last=a.delete_last_workout, reconcile=a.reconcile)
     except (PinError, HttpError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

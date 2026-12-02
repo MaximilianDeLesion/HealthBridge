@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS records (
     batch_id TEXT,
     received_ms INTEGER NOT NULL,
     updated_ms INTEGER NOT NULL,
+    deleted_ms INTEGER,  -- soft delete (PROTOCOL.md, «Удаления и сверка»); purge-deleted removes for good
     UNIQUE (source, type, rec_id)
 );
 CREATE INDEX IF NOT EXISTS records_type_start ON records (type, start_ms);
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS series (
     device_id TEXT,
     batch_id TEXT,
     received_ms INTEGER NOT NULL,
+    deleted_ms INTEGER,  -- hidden with its parent record (ref)
     UNIQUE (source, type, ref, t_ms)
 );
 CREATE INDEX IF NOT EXISTS series_type_t ON series (type, t_ms);
@@ -126,10 +128,23 @@ def connect_rw(path: Path) -> sqlite3.Connection:
     # Claude Desktop, where writes to the -shm file could be redirected.
     conn.execute("PRAGMA journal_mode = DELETE")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.execute(
-        "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
     )
     return conn
+
+
+def has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(r[1] == column for r in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """v1 -> v2: soft-delete columns. Idempotent."""
+    for table in ("records", "series"):
+        if not has_column(conn, table, "deleted_ms"):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN deleted_ms INTEGER")
+    conn.execute("CREATE INDEX IF NOT EXISTS series_ref ON series (source, ref) WHERE ref != ''")
 
 
 def connect_ro(path: Path) -> sqlite3.Connection:

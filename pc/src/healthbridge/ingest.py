@@ -15,6 +15,10 @@ SOURCES = ("health_connect", "samsung_sdk", "samsung_export")
 TYPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-]{0,63}$")
 MAX_ERRORS = 100
 WORKOUT_TYPE = "exercise_session"
+MAX_DELETED = 5000
+MAX_PRESENT_IDS = 20000
+# PROTOCOL.md, «Удаления и сверка»: an empty `ids` against this many live records looks like a broken read
+RECONCILE_EMPTY_GUARD = 5
 
 
 class BatchError(Exception):
@@ -166,10 +170,10 @@ def workout_row(norm: dict) -> dict:
 
 def _upsert_record(conn: sqlite3.Connection, n: dict, device_id: str, batch_id: str, ts: int) -> str:
     row = conn.execute(
-        "SELECT id, content_hash FROM records WHERE source=? AND type=? AND rec_id=?",
+        "SELECT id, content_hash, deleted_ms FROM records WHERE source=? AND type=? AND rec_id=?",
         (n["source"], n["type"], n["id"]),
     ).fetchone()
-    if row is not None and row["content_hash"] == n["hash"]:
+    if row is not None and row["content_hash"] == n["hash"] and row["deleted_ms"] is None:
         return "duplicate"
     if row is None:
         cur = conn.execute(
@@ -185,10 +189,12 @@ def _upsert_record(conn: sqlite3.Connection, n: dict, device_id: str, batch_id: 
         pk = row["id"]
         conn.execute(
             'UPDATE records SET start=?, "end"=?, start_ms=?, end_ms=?, values_json=?, device=?, origin_app=?,'
-            " raw_json=?, content_hash=?, device_id=?, batch_id=?, updated_ms=? WHERE id=?",
+            " raw_json=?, content_hash=?, device_id=?, batch_id=?, updated_ms=?, deleted_ms=NULL WHERE id=?",
             (n["start"], n["end"], n["start_ms"], n["end_ms"], n["values_json"], n["device"], n["origin_app"],
              n["raw_json"], n["hash"], device_id, batch_id, ts, pk),
         )
+        if row["deleted_ms"] is not None:  # the record came back: show its series again
+            conn.execute("UPDATE series SET deleted_ms=NULL WHERE source=? AND ref=?", (n["source"], n["id"]))
         result = "updated"
     if n["type"] == WORKOUT_TYPE:
         w = workout_row(n)
@@ -204,10 +210,11 @@ def _upsert_record(conn: sqlite3.Connection, n: dict, device_id: str, batch_id: 
 
 def _upsert_point(conn, source, stype, ref, unit, t_str, t_ms, value, value_json, device_id, batch_id, ts) -> str:
     row = conn.execute(
-        "SELECT id, value, value_json, unit FROM series WHERE source=? AND type=? AND ref=? AND t_ms=?",
+        "SELECT id, value, value_json, unit, deleted_ms FROM series WHERE source=? AND type=? AND ref=? AND t_ms=?",
         (source, stype, ref, t_ms),
     ).fetchone()
-    if row is not None and row["value"] == value and row["value_json"] == value_json and row["unit"] == unit:
+    if (row is not None and row["value"] == value and row["value_json"] == value_json and row["unit"] == unit
+            and row["deleted_ms"] is None):
         return "duplicate"
     if row is None:
         conn.execute(
@@ -217,10 +224,50 @@ def _upsert_point(conn, source, stype, ref, unit, t_str, t_ms, value, value_json
         )
         return "inserted"
     conn.execute(
-        "UPDATE series SET t=?, value=?, value_json=?, unit=?, device_id=?, batch_id=?, received_ms=? WHERE id=?",
+        "UPDATE series SET t=?, value=?, value_json=?, unit=?, device_id=?, batch_id=?, received_ms=?,"
+        " deleted_ms=NULL WHERE id=?",
         (t_str, value, value_json, unit, device_id, batch_id, ts, row["id"]),
     )
     return "updated"
+
+
+def _mark_deleted(conn: sqlite3.Connection, rows, source: str, ts: int) -> int:
+    """Soft-delete records (and the series whose ref is their id). rows: (records.id, rec_id)."""
+    n = 0
+    for pk, rec_id in rows:
+        conn.execute("UPDATE records SET deleted_ms=? WHERE id=? AND deleted_ms IS NULL", (ts, pk))
+        conn.execute("UPDATE series SET deleted_ms=? WHERE source=? AND ref=? AND deleted_ms IS NULL",
+                     (ts, source, rec_id))
+        n += 1
+    return n
+
+
+def delete_by_key(conn: sqlite3.Connection, source: str, rtype: str, rid: str, ts: int) -> int:
+    """Delete `rid` and the other sessions of the same SDK point (`rid#2`...). Returns records marked."""
+    rows = conn.execute(
+        "SELECT id, rec_id FROM records WHERE source=? AND type=? AND deleted_ms IS NULL"
+        " AND (rec_id = ? OR substr(rec_id, 1, ?) = ?)",
+        (source, rtype, rid, len(rid) + 1, rid + "#"),
+    ).fetchall()
+    return _mark_deleted(conn, [(r["id"], r["rec_id"]) for r in rows], source, ts)
+
+
+def reconcile(conn: sqlite3.Connection, source: str, rtype: str, lo_ms: int, hi_ms: int, ids: set[str],
+              ts: int) -> int:
+    """Records of source/type with start in [lo, hi) that are not in `ids` are soft-deleted."""
+    rows = conn.execute(
+        "SELECT id, rec_id FROM records WHERE source=? AND type=? AND start_ms >= ? AND start_ms < ?"
+        " AND deleted_ms IS NULL", (source, rtype, lo_ms, hi_ms),
+    ).fetchall()
+    if not ids and len(rows) >= RECONCILE_EMPTY_GUARD:
+        raise ItemError(f"empty ids against {len(rows)} records in the window")
+    return _mark_deleted(conn, [(r["id"], r["rec_id"]) for r in rows if r["rec_id"] not in ids], source, ts)
+
+
+def _rid(v) -> str:
+    if isinstance(v, bool) or not isinstance(v, (str, int)) or str(v) == "" or len(str(v)) > 256:
+        raise ItemError("id must be a non-empty string up to 256 chars")
+    return str(v)
 
 
 def check_batch(body, max_records: int, max_points: int) -> tuple[str, list, list]:
@@ -246,6 +293,15 @@ def check_batch(body, max_records: int, max_points: int) -> tuple[str, list, lis
     points = sum(len(s["points"]) for s in series if isinstance(s, dict) and isinstance(s.get("points"), list))
     if points > max_points:
         raise BatchError(413, "batch_too_large", f"points={points} > limit {max_points}")
+    deleted = body.get("deleted") or []
+    present = body.get("present") or []
+    if not isinstance(deleted, list) or not isinstance(present, list):
+        raise BatchError(422, "schema", "deleted and present must be arrays")
+    if len(deleted) > MAX_DELETED:
+        raise BatchError(413, "batch_too_large", f"deleted={len(deleted)} > limit {MAX_DELETED}")
+    for p in present:
+        if isinstance(p, dict) and isinstance(p.get("ids"), list) and len(p["ids"]) > MAX_PRESENT_IDS:
+            raise BatchError(413, "batch_too_large", f"present ids={len(p['ids'])} > limit {MAX_PRESENT_IDS}")
     return batch_id, records, series
 
 
@@ -340,7 +396,38 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
                     updated += res == "updated"
                     count(stype, "accepted")
 
-        response = {"batch_id": batch_id, **totals, "by_type": by_type, "errors": errors}
+        n_deleted = n_unknown = 0
+        for di, d in enumerate(body.get("deleted") or []):
+            try:
+                if not isinstance(d, dict):
+                    raise ItemError("deleted item must be an object")
+                src, dtype, did = _source(d.get("source")), _type(d.get("type")), _rid(d.get("id"))
+            except ItemError as exc:
+                err(di, f"deleted[{di}]", str(exc))
+                continue
+            k = delete_by_key(conn, src, dtype, did, ts)
+            n_deleted += k
+            n_unknown += k == 0
+        for pi, p in enumerate(body.get("present") or []):
+            try:
+                if not isinstance(p, dict):
+                    raise ItemError("present item must be an object")
+                src, ptype = _source(p.get("source")), _type(p.get("type"))
+                lo, hi = _time(p.get("from"), "from"), _time(p.get("to"), "to")
+                if hi < lo:
+                    raise ItemError("to before from")
+                if not isinstance(p.get("ids"), list):
+                    raise ItemError("ids must be an array")
+                ids = {_rid(x) for x in p["ids"]}
+                n_deleted += reconcile(conn, src, ptype, to_ms(lo), to_ms(hi), ids, ts)
+            except ItemError as exc:
+                if len(errors) < MAX_ERRORS:
+                    code = "reconcile_refused" if "empty ids" in str(exc) else "schema"
+                    errors.append({"index": pi, "key": f"present[{pi}]", "code": code, "message": str(exc)})
+                continue
+
+        response = {"batch_id": batch_id, **totals, "deleted": n_deleted, "deleted_unknown": n_unknown,
+                    "by_type": by_type, "errors": errors}
         conn.execute(
             "INSERT INTO batches (batch_id, device_id, received_ms, response_json) VALUES (?,?,?,?)",
             (batch_id, device_id, ts, _canon(response)),
@@ -348,5 +435,27 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
         types_msg = ",".join(f"{t}:{c['accepted']}/{c['duplicates']}/{c['rejected']}" for t, c in by_type.items())
         log(conn, "receive", "warn" if totals["rejected"] else "info", "batch_ok",
             f"accepted={totals['accepted']} duplicates={totals['duplicates']} rejected={totals['rejected']}"
-            f" updated={updated} types={types_msg}"[:1000], batch_id, device_id)
+            f" updated={updated} deleted={n_deleted} deleted_unknown={n_unknown} types={types_msg}"[:1000],
+            batch_id, device_id)
     return response
+
+
+def deleted_summary(conn: sqlite3.Connection, before_ms: int) -> dict:
+    """What purge_deleted would remove: soft-deleted records by type and hidden series points."""
+    by_type = {r["type"]: r["n"] for r in conn.execute(
+        "SELECT type, COUNT(*) n FROM records WHERE deleted_ms IS NOT NULL AND deleted_ms < ? GROUP BY type"
+        " ORDER BY type", (before_ms,))}
+    points = conn.execute("SELECT COUNT(*) n FROM series WHERE deleted_ms IS NOT NULL AND deleted_ms < ?",
+                          (before_ms,)).fetchone()["n"]
+    return {"records": by_type, "points": points}
+
+
+def purge_deleted(conn: sqlite3.Connection, before_ms: int) -> dict:
+    """Remove for good what was soft-deleted before `before_ms` (workouts rows go with their records)."""
+    with Tx(conn):
+        summary = deleted_summary(conn, before_ms)
+        conn.execute("DELETE FROM series WHERE deleted_ms IS NOT NULL AND deleted_ms < ?", (before_ms,))
+        conn.execute("DELETE FROM records WHERE deleted_ms IS NOT NULL AND deleted_ms < ?", (before_ms,))
+        log(conn, "purge", "info", "deleted_purged",
+            f"records={sum(summary['records'].values())} points={summary['points']}")
+    return summary
