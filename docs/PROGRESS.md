@@ -2,10 +2,12 @@
 Обновлено: 02.12.2026, сессия S0 «каркас» (обновил: Claude)
 
 ## Сейчас
-S0 завершается: каркас репозитория и публикация на GitHub. Следующие: S1 (android/) и S2 (pc/) — независимы.
+S0 завершён. Следующие: S1 (android/) и S2 (pc/) — независимы.
+Репозиторий: https://github.com/MaximilianDeLesion/HealthBridge (публичный, ветка main).
 
 ## Сделано
-- [x] 02.12  ТЗ сохранено в docs/TZ.md; написаны CLAUDE.md, PLAN.md, PROTOCOL.md, README, LICENSE (MIT)
+- [x] 02.12  ТЗ сохранено в docs/TZ.md; написаны CLAUDE.md, PLAN.md, PROTOCOL.md, README, LICENSE (MIT) (коммит aaa71df)
+- [x] 02.12  Публичный репозиторий создан, открывается без входа (проверено: curl → 200)
 
 ## Дальше (по порядку)
 1. S2: ПК-часть по docs/PLAN.md (раздел S2) и docs/PROTOCOL.md — её Claude может проверить сам целиком.
