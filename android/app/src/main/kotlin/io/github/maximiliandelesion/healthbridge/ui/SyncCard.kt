@@ -34,6 +34,7 @@ class SyncActions(
     val onPair: () -> Unit,
     val onSync: () -> Unit,
     val onDryRun: () -> Unit,
+    val onReconcile: () -> Unit,
     val onForget: () -> Unit,
     val onReset: () -> Unit,
 )
@@ -102,6 +103,7 @@ fun SyncCard(state: SyncUiState, actions: SyncActions) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = actions.onSync, enabled = !state.busy) { Text("Синхронизировать сейчас") }
                     OutlinedButton(onClick = actions.onDryRun, enabled = !state.busy) { Text("Пробный прогон") }
+                    OutlinedButton(onClick = actions.onReconcile, enabled = !state.busy) { Text("Сверить удаления") }
                     OutlinedButton(onClick = actions.onReset, enabled = !state.busy) { Text("Загрузить заново") }
                     OutlinedButton(onClick = actions.onForget, enabled = !state.busy) { Text("Забыть ПК") }
                 }

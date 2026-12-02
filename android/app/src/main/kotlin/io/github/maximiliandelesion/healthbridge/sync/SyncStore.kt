@@ -54,6 +54,10 @@ class SyncStore(context: Context) {
 
     fun setLastSync(key: String, t: Instant) = p.edit().putLong("last.$key", t.toEpochMilli()).apply()
 
+    fun lastReconcile(key: String): Instant? = p.getLong("reconcile.$key", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
+
+    fun setLastReconcile(key: String, t: Instant) = p.edit().putLong("reconcile.$key", t.toEpochMilli()).apply()
+
     fun hcToken(key: String): String? = p.getString("hctoken.$key", null)
 
     fun setHcToken(key: String, token: String?) = p.edit().apply { if (token == null) remove("hctoken.$key") else putString("hctoken.$key", token) }.apply()
@@ -65,7 +69,7 @@ class SyncStore(context: Context) {
     /** Забыть отметки синхронизации: следующая синхронизация снова загрузит [days] дней. */
     fun resetSyncState() {
         val e = p.edit()
-        p.all.keys.filter { it.startsWith("last.") || it.startsWith("hctoken.") }.forEach { e.remove(it) }
+        p.all.keys.filter { it.startsWith("last.") || it.startsWith("hctoken.") || it.startsWith("reconcile.") }.forEach { e.remove(it) }
         e.remove("summary").apply()
     }
 

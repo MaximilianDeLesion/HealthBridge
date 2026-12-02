@@ -165,6 +165,37 @@ class SyncTest {
     }
 
     @Test
+    fun deletions_and_present_go_after_records() {
+        val c = Collected()
+        c.add(SdkMapping.record(meta, "floors_climbed", "id1", t0, null, values { num("floors", 1) }))
+        repeat(5001) { c.deleted += DeletedItem("samsung_sdk", "exercise_session", "u$it") }
+        c.present += PresentItem("samsung_sdk", "floors_climbed", Iso.of(t0, msk), Iso.of(t0.plusSeconds(60), msk), listOf("id1"))
+        val b = SyncEngine.batches(c, "dev")
+        assertEquals(4, b.size)
+        assertEquals(1, b[0].records.size)
+        assertEquals(listOf(5000, 1), b.subList(1, 3).map { it.deleted.size })
+        assertTrue(b.subList(1, 3).all { it.records.isEmpty() && it.present.isEmpty() })
+        assertEquals(listOf("id1"), b[3].present.single().ids)
+        val json = ProtocolJson.encodeToString(b[3])
+        assertTrue(json.contains("\"present\":[{\"source\":\"samsung_sdk\",\"type\":\"floors_climbed\""))
+        val r = ProtocolJson.decodeFromString<BatchResult>("""{"batch_id":"x","accepted":0,"deleted":2,"deleted_unknown":1,"errors":[],"extra":1}""")
+        assertEquals(2, r.deleted)
+        assertEquals(1, r.deletedUnknown)
+    }
+
+    @Test
+    fun record_kinds_have_types() {
+        assertEquals("exercise_session", SdkKind.EXERCISE.recordType)
+        assertNull(SdkKind.HEART_RATE.recordType)
+        assertNull(SdkKind.STEPS.recordType)
+        // id удаления SDK (uid) совпадает с id записи первой сессии на ПК
+        val out = Collected()
+        SdkMapping.exercise(SdkMapping.Exercise(meta = meta, sport = "RUNNING", start = t0, end = t0.plusSeconds(60)), out)
+        assertEquals(meta.uid, out.records.single().id)
+        assertEquals(meta.uid, SdkMapping.record(meta, "hydration", t0, null, values { num("volume_ml", 250) }).id)
+    }
+
+    @Test
     fun pair_link_parsed() {
         val fp = "ab".repeat(32)
         val l = PairLink.parse("healthbridge://pair?h=192.168.1.20&p=8765&fp=$fp&k=K7M2QX9P&n=DESKTOP%20X")!!

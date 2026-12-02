@@ -136,11 +136,11 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(summary = null, message = "Следующая синхронизация загрузит ${store.days} дн. заново") }
     }
 
-    fun sync(dryRun: Boolean) = launchBusy {
+    fun sync(dryRun: Boolean, forceReconcile: Boolean = false) = launchBusy {
         val app = getApplication<Application>()
         val hc = if (HealthConnectClient.getSdkStatus(app) == HealthConnectClient.SDK_AVAILABLE) HealthConnectClient.getOrCreate(app) else null
         val engine = SyncEngine(store, sdk, hc)
-        val report = engine.run(dryRun) { p -> _state.update { it.copy(progress = p) } }
+        val report = engine.run(dryRun, forceReconcile) { p -> _state.update { it.copy(progress = p) } }
         _state.update {
             it.copy(summary = report.summaryText(), message = when {
                 report.error != null -> report.error

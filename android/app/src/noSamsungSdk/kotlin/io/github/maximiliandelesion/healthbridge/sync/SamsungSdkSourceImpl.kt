@@ -10,5 +10,5 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
 
     override suspend fun grantedKinds(): Set<SdkKind> = emptySet()
 
-    override suspend fun read(kind: SdkKind, from: Instant, changesSince: Instant?, out: Collected): Int = 0
+    override suspend fun read(kind: SdkKind, from: Instant, changesSince: Instant?, out: Collected): SdkRead = SdkRead(0)
 }

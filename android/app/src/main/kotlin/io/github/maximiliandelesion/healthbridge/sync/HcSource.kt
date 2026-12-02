@@ -2,6 +2,7 @@ package io.github.maximiliandelesion.healthbridge.sync
 
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.changes.UpsertionChange
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.*
@@ -26,15 +27,26 @@ import kotlin.reflect.KClass
  */
 class HcSource(private val client: HealthConnectClient) {
 
-    /** Тип Health Connect для синхронизации; [sdkKind] — тип SDK, который покрывает записи Samsung Health. */
+    /**
+     * Тип Health Connect для синхронизации; [sdkKind] — тип SDK, который покрывает записи Samsung Health;
+     * [type] — `type` записей на ПК (null — ряды: удаления и сверка по ним не передаются).
+     */
     class Spec(
         val id: String,
         val cls: KClass<out Record>,
         val sdkKind: SdkKind?,
+        val type: String?,
         val map: (Record, Collected) -> Unit,
     )
 
-    data class Result(val token: String?, val read: Int, val skippedSamsung: Int, val unreadable: Int)
+    /**
+     * [complete] — тип прочитан по времени целиком с [windowFrom] без ошибок; [ids] — id всех прочитанных записей,
+     * в том числе пропущенных копий Samsung Health (для сверки `present`).
+     */
+    data class Result(
+        val token: String?, val read: Int, val skippedSamsung: Int, val unreadable: Int,
+        val complete: Boolean = false, val windowFrom: Instant? = null, val ids: List<String> = emptyList(),
+    )
 
     suspend fun grantedPermissions(): Set<String> = client.permissionController.getGrantedPermissions()
 
@@ -52,7 +64,10 @@ class HcSource(private val client: HealthConnectClient) {
                 while (true) {
                     val resp = client.getChanges(t)
                     if (resp.changesTokenExpired) return fullRead(spec, fallbackFrom, acc, out)
-                    for (c in resp.changes) if (c is UpsertionChange) acc.take(spec, c.record, out)
+                    for (c in resp.changes) when (c) {
+                        is UpsertionChange -> acc.take(spec, c.record, out)
+                        is DeletionChange -> spec.type?.let { out.deleted += DeletedItem(SOURCE, it, c.recordId) }
+                    }
                     t = resp.nextChangesToken
                     if (!resp.hasMore) break
                 }
@@ -61,6 +76,7 @@ class HcSource(private val client: HealthConnectClient) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "getChanges failed for ${spec.id}: ${e.javaClass.simpleName}; re-reading by time")
+                out.deleted.clear()
                 return fullRead(spec, fallbackFrom, Acc(skipSamsung), out)
             }
         }
@@ -71,9 +87,11 @@ class HcSource(private val client: HealthConnectClient) {
         var read = 0
         var skipped = 0
         var unreadable = 0
+        val ids = ArrayList<String>()
 
         fun take(spec: Spec, r: Record, out: Collected) {
             read++
+            ids += r.metadata.id
             if (skipSamsung && r.metadata.dataOrigin.packageName in SAMSUNG_ORIGINS) {
                 skipped++
                 return
@@ -87,6 +105,9 @@ class HcSource(private val client: HealthConnectClient) {
         }
 
         fun result(token: String?) = Result(token, read, skipped, unreadable)
+
+        fun fullResult(token: String?, from: Instant) =
+            Result(token, read, skipped, unreadable, complete = unreadable == 0, windowFrom = from, ids = ids.distinct())
     }
 
     private suspend fun fullRead(spec: Spec, from: Instant, acc: Acc, out: Collected): Result {
@@ -119,7 +140,7 @@ class HcSource(private val client: HealthConnectClient) {
             }
             a = b
         }
-        return acc.result(token)
+        return acc.fullResult(token, from)
     }
 
     /**
@@ -181,12 +202,13 @@ class HcSource(private val client: HealthConnectClient) {
             else -> null
         }
 
-        private inline fun <reified T : Record> spec(id: String, sdkKind: SdkKind?, noinline map: (T, Collected) -> Unit) =
-            Spec(id, T::class, sdkKind) { r, out -> map(r as T, out) }
+        private inline fun <reified T : Record> spec(
+            id: String, sdkKind: SdkKind?, type: String?, noinline map: (T, Collected) -> Unit,
+        ) = Spec(id, T::class, sdkKind, type) { r, out -> map(r as T, out) }
 
         /** Типы Health Connect, которые синхронизируются (кроме шагов — см. [stepsDaily]). */
         val specs: List<Spec> = listOf(
-            spec<ExerciseSessionRecord>("ExerciseSession", SdkKind.EXERCISE) { r, out ->
+            spec<ExerciseSessionRecord>("ExerciseSession", SdkKind.EXERCISE, "exercise_session") { r, out ->
                 val v = values {
                     str("sport", ExerciseSessionRecord.EXERCISE_TYPE_INT_TO_STRING_MAP[r.exerciseType] ?: "type_${r.exerciseType}")
                     str("title", r.title)
@@ -212,7 +234,7 @@ class HcSource(private val client: HealthConnectClient) {
                 }
                 out.add(rec(r, "exercise_session", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, v))
             },
-            spec<SleepSessionRecord>("SleepSession", SdkKind.SLEEP) { r, out ->
+            spec<SleepSessionRecord>("SleepSession", SdkKind.SLEEP, "sleep_session") { r, out ->
                 val by = HashMap<String, Double>()
                 val stages = r.stages.sortedBy { it.startTime }.mapNotNull { st ->
                     val name = sleepStage(st.stage) ?: return@mapNotNull null
@@ -230,46 +252,46 @@ class HcSource(private val client: HealthConnectClient) {
                 }
                 out.add(rec(r, "sleep_session", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, v))
             },
-            spec<HeartRateRecord>("HeartRate", SdkKind.HEART_RATE) { r, out ->
+            spec<HeartRateRecord>("HeartRate", SdkKind.HEART_RATE, null) { r, out ->
                 for (s in r.samples) out.point("heart_rate", SOURCE, null, "bpm", Iso.of(s.time, r.startZoneOffset), s.beatsPerMinute)
             },
-            spec<OxygenSaturationRecord>("OxygenSaturation", SdkKind.BLOOD_OXYGEN) { r, out ->
+            spec<OxygenSaturationRecord>("OxygenSaturation", SdkKind.BLOOD_OXYGEN, null) { r, out ->
                 out.point("oxygen_saturation", SOURCE, null, "pct", Iso.of(r.time, r.zoneOffset), r.percentage.value)
             },
-            spec<RestingHeartRateRecord>("RestingHeartRate", null) { r, out ->
+            spec<RestingHeartRateRecord>("RestingHeartRate", null, "resting_heart_rate") { r, out ->
                 out.add(rec(r, "resting_heart_rate", r.time, r.zoneOffset, null, null, values { num("bpm", r.beatsPerMinute) }))
             },
-            spec<HeartRateVariabilityRmssdRecord>("HeartRateVariabilityRmssd", null) { r, out ->
+            spec<HeartRateVariabilityRmssdRecord>("HeartRateVariabilityRmssd", null, "hrv_rmssd") { r, out ->
                 out.add(rec(r, "hrv_rmssd", r.time, r.zoneOffset, null, null, values { num("rmssd_ms", r.heartRateVariabilityMillis) }))
             },
-            spec<DistanceRecord>("Distance", SdkKind.ACTIVITY_SUMMARY) { r, out ->
+            spec<DistanceRecord>("Distance", SdkKind.ACTIVITY_SUMMARY, "distance") { r, out ->
                 out.add(rec(r, "distance", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, values { num("distance_m", r.distance.inMeters) }))
             },
-            spec<ActiveCaloriesBurnedRecord>("ActiveCaloriesBurned", SdkKind.ACTIVITY_SUMMARY) { r, out ->
+            spec<ActiveCaloriesBurnedRecord>("ActiveCaloriesBurned", SdkKind.ACTIVITY_SUMMARY, "active_calories_burned") { r, out ->
                 out.add(rec(r, "active_calories_burned", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, values { num("energy_kcal", r.energy.inKilocalories) }))
             },
-            spec<TotalCaloriesBurnedRecord>("TotalCaloriesBurned", SdkKind.ACTIVITY_SUMMARY) { r, out ->
+            spec<TotalCaloriesBurnedRecord>("TotalCaloriesBurned", SdkKind.ACTIVITY_SUMMARY, "total_calories_burned") { r, out ->
                 out.add(rec(r, "total_calories_burned", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, values { num("energy_kcal", r.energy.inKilocalories) }))
             },
-            spec<FloorsClimbedRecord>("FloorsClimbed", SdkKind.FLOORS_CLIMBED) { r, out ->
+            spec<FloorsClimbedRecord>("FloorsClimbed", SdkKind.FLOORS_CLIMBED, "floors_climbed") { r, out ->
                 out.add(rec(r, "floors_climbed", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, values { num("floors", r.floors) }))
             },
-            spec<Vo2MaxRecord>("Vo2Max", null) { r, out ->
+            spec<Vo2MaxRecord>("Vo2Max", null, "vo2max") { r, out ->
                 out.add(rec(r, "vo2max", r.time, r.zoneOffset, null, null, values { num("vo2max_ml_kg_min", r.vo2MillilitersPerMinuteKilogram) }))
             },
-            spec<RespiratoryRateRecord>("RespiratoryRate", null) { r, out ->
+            spec<RespiratoryRateRecord>("RespiratoryRate", null, "respiratory_rate") { r, out ->
                 out.add(rec(r, "respiratory_rate", r.time, r.zoneOffset, null, null, values { num("rate_per_min", r.rate) }))
             },
-            spec<WeightRecord>("Weight", SdkKind.BODY_COMPOSITION) { r, out ->
+            spec<WeightRecord>("Weight", SdkKind.BODY_COMPOSITION, "weight") { r, out ->
                 out.add(rec(r, "weight", r.time, r.zoneOffset, null, null, values { num("weight_kg", r.weight.inKilograms) }))
             },
-            spec<BodyFatRecord>("BodyFat", SdkKind.BODY_COMPOSITION) { r, out ->
+            spec<BodyFatRecord>("BodyFat", SdkKind.BODY_COMPOSITION, "body_fat") { r, out ->
                 out.add(rec(r, "body_fat", r.time, r.zoneOffset, null, null, values { num("body_fat_pct", r.percentage.value) }))
             },
-            spec<HydrationRecord>("Hydration", SdkKind.WATER_INTAKE) { r, out ->
+            spec<HydrationRecord>("Hydration", SdkKind.WATER_INTAKE, "hydration") { r, out ->
                 out.add(rec(r, "hydration", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, values { num("volume_ml", r.volume.inMilliliters) }))
             },
-            spec<NutritionRecord>("Nutrition", SdkKind.NUTRITION) { r, out ->
+            spec<NutritionRecord>("Nutrition", SdkKind.NUTRITION, "nutrition") { r, out ->
                 val v = values {
                     str("title", r.name)
                     num("meal_type", r.mealType)
@@ -286,17 +308,17 @@ class HcSource(private val client: HealthConnectClient) {
                 }
                 out.add(rec(r, "nutrition", r.startTime, r.startZoneOffset, r.endTime, r.endZoneOffset, v))
             },
-            spec<BloodPressureRecord>("BloodPressure", SdkKind.BLOOD_PRESSURE) { r, out ->
+            spec<BloodPressureRecord>("BloodPressure", SdkKind.BLOOD_PRESSURE, "blood_pressure") { r, out ->
                 val v = values {
                     num("systolic_mmhg", r.systolic.inMillimetersOfMercury)
                     num("diastolic_mmhg", r.diastolic.inMillimetersOfMercury)
                 }
                 out.add(rec(r, "blood_pressure", r.time, r.zoneOffset, null, null, v))
             },
-            spec<BodyTemperatureRecord>("BodyTemperature", SdkKind.BODY_TEMPERATURE) { r, out ->
+            spec<BodyTemperatureRecord>("BodyTemperature", SdkKind.BODY_TEMPERATURE, "body_temperature") { r, out ->
                 out.add(rec(r, "body_temperature", r.time, r.zoneOffset, null, null, values { num("temp_c", r.temperature.inCelsius) }))
             },
-            spec<BloodGlucoseRecord>("BloodGlucose", SdkKind.BLOOD_GLUCOSE) { r, out ->
+            spec<BloodGlucoseRecord>("BloodGlucose", SdkKind.BLOOD_GLUCOSE, "blood_glucose") { r, out ->
                 out.add(rec(r, "blood_glucose", r.time, r.zoneOffset, null, null, values { num("glucose_mmol_l", r.level.inMillimolesPerLiter) }))
             },
         )

@@ -37,6 +37,14 @@ data class OutSeries(
     val points: List<JsonArray>,
 )
 
+/** Удаление в источнике (docs/PROTOCOL.md, «Удаления и сверка»): ключ source + type + id. */
+@Serializable
+data class DeletedItem(val source: String, val type: String, val id: String)
+
+/** Сверка: полный список id записей типа со start в окне [from, to). */
+@Serializable
+data class PresentItem(val source: String, val type: String, val from: String, val to: String, val ids: List<String>)
+
 @Serializable
 data class OutBatch(
     @SerialName("batch_id") val batchId: String,
@@ -44,6 +52,8 @@ data class OutBatch(
     @SerialName("sent_at") val sentAt: String,
     val records: List<OutRecord> = emptyList(),
     val series: List<OutSeries> = emptyList(),
+    val deleted: List<DeletedItem> = emptyList(),
+    val present: List<PresentItem> = emptyList(),
 )
 
 @Serializable
@@ -55,6 +65,8 @@ data class BatchResult(
     val accepted: Int = 0,
     val duplicates: Int = 0,
     val rejected: Int = 0,
+    val deleted: Int = 0,
+    @SerialName("deleted_unknown") val deletedUnknown: Int = 0,
     val errors: List<BatchErrorItem> = emptyList(),
 )
 
@@ -139,6 +151,8 @@ fun point(t: String, v: Number): JsonArray = JsonArray(listOf(JsonPrimitive(t), 
 /** Собранные к отправке записи и точки рядов одного типа данных. */
 class Collected {
     val records = ArrayList<OutRecord>()
+    val deleted = ArrayList<DeletedItem>()
+    val present = ArrayList<PresentItem>()
     private val series = LinkedHashMap<List<String?>, MutableList<JsonArray>>()
 
     fun add(r: OutRecord) {
@@ -154,5 +168,5 @@ class Collected {
     fun series(): List<OutSeries> = series.map { (k, pts) -> OutSeries(type = k[0]!!, source = k[1]!!, ref = k[2], unit = k[3], points = pts) }
 
     val pointCount: Int get() = series.values.sumOf { it.size }
-    val isEmpty: Boolean get() = records.isEmpty() && series.isEmpty()
+    val isEmpty: Boolean get() = records.isEmpty() && series.isEmpty() && deleted.isEmpty() && present.isEmpty()
 }

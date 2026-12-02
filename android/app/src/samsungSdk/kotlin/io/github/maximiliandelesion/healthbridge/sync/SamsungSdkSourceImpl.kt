@@ -45,7 +45,7 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
         return wanted.filterKeys { it in granted }.values.toSet()
     }
 
-    override suspend fun read(kind: SdkKind, from: Instant, changesSince: Instant?, out: Collected): Int {
+    override suspend fun read(kind: SdkKind, from: Instant, changesSince: Instant?, out: Collected): SdkRead {
         val s = store()
         val names = deviceNames(s)
         fun meta(p: HealthDataPoint) = SdkMapping.Meta(
@@ -55,14 +55,14 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
             offset = p.zoneOffset,
         )
         return when (kind) {
-            SdkKind.EXERCISE -> points(s, from, changesSince, { DataTypes.EXERCISE.readDataRequestBuilder }, { DataTypes.EXERCISE.changedDataRequestBuilder }) { p ->
+            SdkKind.EXERCISE -> points(s, kind, from, changesSince, out, { DataTypes.EXERCISE.readDataRequestBuilder }, { DataTypes.EXERCISE.changedDataRequestBuilder }) { p ->
                 val recordType = p.getValue(DataType.ExerciseType.EXERCISE_TYPE)?.name
                 val title = p.getValue(DataType.ExerciseType.CUSTOM_TITLE)
                 p.getValue(DataType.ExerciseType.SESSIONS).orEmpty().forEachIndexed { i, x ->
                     SdkMapping.exercise(exercise(meta(p), i, x, recordType, title), out)
                 }
             }
-            SdkKind.SLEEP -> points(s, from, changesSince, { DataTypes.SLEEP.readDataRequestBuilder }, { DataTypes.SLEEP.changedDataRequestBuilder }) { p ->
+            SdkKind.SLEEP -> points(s, kind, from, changesSince, out, { DataTypes.SLEEP.readDataRequestBuilder }, { DataTypes.SLEEP.changedDataRequestBuilder }) { p ->
                 val score = p.getValue(DataType.SleepType.SLEEP_SCORE)
                 val sessions = p.getValue(DataType.SleepType.SESSIONS).orEmpty()
                 if (sessions.isEmpty()) {
@@ -78,22 +78,22 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
                     out.add(SdkMapping.sleep(SdkMapping.Sleep(meta(p), i, x.startTime, x.endTime, x.duration, stages, if (i == 0) score else null)))
                 }
             }
-            SdkKind.HEART_RATE -> points(s, from, changesSince, { DataTypes.HEART_RATE.readDataRequestBuilder }, { DataTypes.HEART_RATE.changedDataRequestBuilder }) { p ->
+            SdkKind.HEART_RATE -> points(s, kind, from, changesSince, out, { DataTypes.HEART_RATE.readDataRequestBuilder }, { DataTypes.HEART_RATE.changedDataRequestBuilder }) { p ->
                 val samples = p.getValue(DataType.HeartRateType.SERIES_DATA).orEmpty().map { it.startTime to it.heartRate }
                 SdkMapping.seriesPoints("heart_rate", "bpm", meta(p), p.startTime, p.getValue(DataType.HeartRateType.HEART_RATE), samples, out)
             }
-            SdkKind.BLOOD_OXYGEN -> points(s, from, changesSince, { DataTypes.BLOOD_OXYGEN.readDataRequestBuilder }, { DataTypes.BLOOD_OXYGEN.changedDataRequestBuilder }) { p ->
+            SdkKind.BLOOD_OXYGEN -> points(s, kind, from, changesSince, out, { DataTypes.BLOOD_OXYGEN.readDataRequestBuilder }, { DataTypes.BLOOD_OXYGEN.changedDataRequestBuilder }) { p ->
                 val samples = p.getValue(DataType.BloodOxygenType.SERIES_DATA).orEmpty().map { it.startTime to it.oxygenSaturation }
                 SdkMapping.seriesPoints("oxygen_saturation", "pct", meta(p), p.startTime, p.getValue(DataType.BloodOxygenType.OXYGEN_SATURATION), samples, out)
             }
-            SdkKind.SKIN_TEMPERATURE -> points(s, from, changesSince, { DataTypes.SKIN_TEMPERATURE.readDataRequestBuilder }, { DataTypes.SKIN_TEMPERATURE.changedDataRequestBuilder }) { p ->
+            SdkKind.SKIN_TEMPERATURE -> points(s, kind, from, changesSince, out, { DataTypes.SKIN_TEMPERATURE.readDataRequestBuilder }, { DataTypes.SKIN_TEMPERATURE.changedDataRequestBuilder }) { p ->
                 val samples = p.getValue(DataType.SkinTemperatureType.SERIES_DATA).orEmpty().map { it.startTime to it.skinTemperature }
                 SdkMapping.seriesPoints("skin_temperature", "c", meta(p), p.startTime, p.getValue(DataType.SkinTemperatureType.SKIN_TEMPERATURE), samples, out)
             }
-            SdkKind.FLOORS_CLIMBED -> points(s, from, changesSince, { DataTypes.FLOORS_CLIMBED.readDataRequestBuilder }, { DataTypes.FLOORS_CLIMBED.changedDataRequestBuilder }) { p ->
+            SdkKind.FLOORS_CLIMBED -> points(s, kind, from, changesSince, out, { DataTypes.FLOORS_CLIMBED.readDataRequestBuilder }, { DataTypes.FLOORS_CLIMBED.changedDataRequestBuilder }) { p ->
                 out.add(SdkMapping.record(meta(p), "floors_climbed", p.startTime, p.endTime, values { num("floors", p.getValue(DataType.FloorsClimbedType.FLOOR)) }))
             }
-            SdkKind.BODY_COMPOSITION -> points(s, from, changesSince, { DataTypes.BODY_COMPOSITION.readDataRequestBuilder }, { DataTypes.BODY_COMPOSITION.changedDataRequestBuilder }) { p ->
+            SdkKind.BODY_COMPOSITION -> points(s, kind, from, changesSince, out, { DataTypes.BODY_COMPOSITION.readDataRequestBuilder }, { DataTypes.BODY_COMPOSITION.changedDataRequestBuilder }) { p ->
                 val v = values {
                     num("weight_kg", p.getValue(DataType.BodyCompositionType.WEIGHT))
                     num("height_cm", p.getValue(DataType.BodyCompositionType.HEIGHT))
@@ -109,10 +109,10 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
                 }
                 out.add(SdkMapping.record(meta(p), "body_composition", p.startTime, null, v))
             }
-            SdkKind.WATER_INTAKE -> points(s, from, changesSince, { DataTypes.WATER_INTAKE.readDataRequestBuilder }, { DataTypes.WATER_INTAKE.changedDataRequestBuilder }) { p ->
+            SdkKind.WATER_INTAKE -> points(s, kind, from, changesSince, out, { DataTypes.WATER_INTAKE.readDataRequestBuilder }, { DataTypes.WATER_INTAKE.changedDataRequestBuilder }) { p ->
                 out.add(SdkMapping.record(meta(p), "hydration", p.startTime, p.endTime, values { num("volume_ml", p.getValue(DataType.WaterIntakeType.AMOUNT)) }))
             }
-            SdkKind.NUTRITION -> points(s, from, changesSince, { DataTypes.NUTRITION.readDataRequestBuilder }, { DataTypes.NUTRITION.changedDataRequestBuilder }) { p ->
+            SdkKind.NUTRITION -> points(s, kind, from, changesSince, out, { DataTypes.NUTRITION.readDataRequestBuilder }, { DataTypes.NUTRITION.changedDataRequestBuilder }) { p ->
                 val v = values {
                     str("meal_type", p.getValue(DataType.NutritionType.MEAL_TYPE)?.name?.lowercase())
                     str("title", p.getValue(DataType.NutritionType.TITLE))
@@ -129,7 +129,7 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
                 }
                 out.add(SdkMapping.record(meta(p), "nutrition", p.startTime, p.endTime, v))
             }
-            SdkKind.BLOOD_PRESSURE -> points(s, from, changesSince, { DataTypes.BLOOD_PRESSURE.readDataRequestBuilder }, { DataTypes.BLOOD_PRESSURE.changedDataRequestBuilder }) { p ->
+            SdkKind.BLOOD_PRESSURE -> points(s, kind, from, changesSince, out, { DataTypes.BLOOD_PRESSURE.readDataRequestBuilder }, { DataTypes.BLOOD_PRESSURE.changedDataRequestBuilder }) { p ->
                 val v = values {
                     num("systolic_mmhg", p.getValue(DataType.BloodPressureType.SYSTOLIC))
                     num("diastolic_mmhg", p.getValue(DataType.BloodPressureType.DIASTOLIC))
@@ -138,15 +138,15 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
                 }
                 out.add(SdkMapping.record(meta(p), "blood_pressure", p.startTime, null, v))
             }
-            SdkKind.BODY_TEMPERATURE -> points(s, from, changesSince, { DataTypes.BODY_TEMPERATURE.readDataRequestBuilder }, { DataTypes.BODY_TEMPERATURE.changedDataRequestBuilder }) { p ->
+            SdkKind.BODY_TEMPERATURE -> points(s, kind, from, changesSince, out, { DataTypes.BODY_TEMPERATURE.readDataRequestBuilder }, { DataTypes.BODY_TEMPERATURE.changedDataRequestBuilder }) { p ->
                 out.add(SdkMapping.record(meta(p), "body_temperature", p.startTime, null, values { num("temp_c", p.getValue(DataType.BodyTemperatureType.BODY_TEMPERATURE)) }))
             }
-            SdkKind.BLOOD_GLUCOSE -> points(s, from, changesSince, { DataTypes.BLOOD_GLUCOSE.readDataRequestBuilder }, { DataTypes.BLOOD_GLUCOSE.changedDataRequestBuilder }) { p ->
+            SdkKind.BLOOD_GLUCOSE -> points(s, kind, from, changesSince, out, { DataTypes.BLOOD_GLUCOSE.readDataRequestBuilder }, { DataTypes.BLOOD_GLUCOSE.changedDataRequestBuilder }) { p ->
                 out.add(SdkMapping.record(meta(p), "blood_glucose", p.startTime, null, values { num("glucose_mmol_l", p.getValue(DataType.BloodGlucoseType.GLUCOSE_LEVEL)) }))
             }
-            SdkKind.ENERGY_SCORE -> energyScore(s, recentFrom(from, changesSince), out)
-            SdkKind.STEPS -> steps(s, recentFrom(from, changesSince), out)
-            SdkKind.ACTIVITY_SUMMARY -> activitySummary(s, recentFrom(from, changesSince), out)
+            SdkKind.ENERGY_SCORE -> SdkRead(energyScore(s, recentFrom(from, changesSince), out))
+            SdkKind.STEPS -> SdkRead(steps(s, recentFrom(from, changesSince), out))
+            SdkKind.ACTIVITY_SUMMARY -> SdkRead(activitySummary(s, recentFrom(from, changesSince), out))
         }
     }
 
@@ -154,20 +154,27 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
 
     private suspend fun points(
         s: HealthDataStore,
+        kind: SdkKind,
         from: Instant,
         changesSince: Instant?,
+        out: Collected,
         readBuilder: () -> ReadDataRequest.DualTimeBuilder<HealthDataPoint>,
         changesBuilder: () -> ChangedDataRequest.BasicBuilder<HealthDataPoint>,
         onPoint: (HealthDataPoint) -> Unit,
-    ): Int {
+    ): SdkRead {
         if (changesSince != null) {
             try {
-                return readChanges(s, changesSince, changesBuilder, onPoint)
+                // Удаление точки SDK -> удаление записи с id = uid (на ПК уходят и её сессии uid#2…).
+                val onDelete: (String) -> Unit = { uid ->
+                    kind.recordType?.let { out.deleted += DeletedItem(SdkMapping.SOURCE, it, uid) }
+                }
+                return SdkRead(readChanges(s, changesSince, changesBuilder, onPoint, onDelete))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // readChanges недоступен — перечитать по времени последние дни.
+                // readChanges недоступен — перечитать по времени последние дни (удаления найдёт сверка).
                 Log.w(TAG, "readChanges failed: ${e.javaClass.simpleName}; falling back to time range")
+                out.deleted.clear()
             }
             return readByTime(s, maxOf(from, changesSince.minus(FALLBACK_DAYS)), readBuilder, onPoint)
         }
@@ -177,8 +184,9 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
     private suspend fun readByTime(
         s: HealthDataStore, from: Instant,
         builder: () -> ReadDataRequest.DualTimeBuilder<HealthDataPoint>, onPoint: (HealthDataPoint) -> Unit,
-    ): Int {
+    ): SdkRead {
         var n = 0
+        var failed = 0
         var token: String? = null
         do {
             val b = builder()
@@ -189,16 +197,18 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
             val resp = s.readData(b.build())
             for (p in resp.dataList) {
                 n++
-                handle(p, onPoint)
+                if (!handle(p, onPoint)) failed++
             }
             token = resp.pageToken?.takeIf { it.isNotEmpty() }
         } while (token != null && n < MAX_POINTS)
-        return n
+        // Неполное чтение (ошибки разбора, упор в лимит) — сверку по нему не отправлять.
+        return SdkRead(n, complete = failed == 0 && token == null, windowFrom = from)
     }
 
     private suspend fun readChanges(
         s: HealthDataStore, since: Instant,
         builder: () -> ChangedDataRequest.BasicBuilder<HealthDataPoint>, onPoint: (HealthDataPoint) -> Unit,
+        onDelete: (String) -> Unit,
     ): Int {
         var n = 0
         var token: String? = null
@@ -207,10 +217,12 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
             token?.let { b.setPageToken(it) }
             val resp = s.readChanges(b.build())
             for (c in resp.dataList) {
-                if (c.changeType != ChangeType.UPSERT) continue // удаления в S3 не передаются
-                val p = c.upsertDataPoint ?: continue
                 n++
-                handle(p, onPoint)
+                when (c.changeType) {
+                    ChangeType.UPSERT -> c.upsertDataPoint?.let { handle(it, onPoint) }
+                    ChangeType.DELETE -> c.deleteDataUid?.takeIf { it.isNotEmpty() }?.let(onDelete)
+                    else -> {}
+                }
             }
             token = resp.pageToken?.takeIf { it.isNotEmpty() }
         } while (token != null && n < MAX_POINTS)
@@ -218,12 +230,12 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
     }
 
     /** Одна точка с ошибкой разбора не останавливает чтение типа (в журнал — только класс исключения). */
-    private fun handle(p: HealthDataPoint, onPoint: (HealthDataPoint) -> Unit) {
-        try {
-            onPoint(p)
-        } catch (e: Exception) {
-            Log.w(TAG, "point skipped: ${e.javaClass.simpleName}")
-        }
+    private fun handle(p: HealthDataPoint, onPoint: (HealthDataPoint) -> Unit): Boolean = try {
+        onPoint(p)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "point skipped: ${e.javaClass.simpleName}")
+        false
     }
 
     // --- Суточные агрегаты и Energy score ---

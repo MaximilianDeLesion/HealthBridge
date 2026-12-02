@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
             onPair = { withLocalNetwork { syncViewModel.pair() } },
             onSync = { withLocalNetwork { syncViewModel.sync(dryRun = false) } },
             onDryRun = { syncViewModel.sync(dryRun = true) },
+            onReconcile = { withLocalNetwork { syncViewModel.sync(dryRun = false, forceReconcile = true) } },
             onForget = { syncViewModel.forget() },
             onReset = { syncViewModel.resetState() },
         )
