@@ -19,8 +19,8 @@ import time
 from healthbridge.config import Settings
 
 logger = logging.getLogger("healthbridge.tray")
-# The phone connects on Wi-Fi and about once an hour (WorkManager may postpone it) — 90 min without contact → yellow.
-CONTACT_STALE_MS = 90 * 60 * 1000
+# The phone connects on Wi-Fi and every 15 min at home (WorkManager may postpone it) — 45 min without contact → yellow.
+CONTACT_STALE_MS = 45 * 60 * 1000
 REFRESH_S = 5
 COLORS = {"ok": (46, 157, 79), "waiting": (224, 161, 0), "error": (208, 58, 47)}
 MUTEX_NAME = "Local\\HealthBridgeTray"
