@@ -396,7 +396,7 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
                     updated += res == "updated"
                     count(stype, "accepted")
 
-        n_deleted = n_unknown = 0
+        by_key = by_present = n_unknown = n_present = n_refused = 0
         for di, d in enumerate(body.get("deleted") or []):
             try:
                 if not isinstance(d, dict):
@@ -406,7 +406,7 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
                 err(di, f"deleted[{di}]", str(exc))
                 continue
             k = delete_by_key(conn, src, dtype, did, ts)
-            n_deleted += k
+            by_key += k
             n_unknown += k == 0
         for pi, p in enumerate(body.get("present") or []):
             try:
@@ -419,23 +419,33 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
                 if not isinstance(p.get("ids"), list):
                     raise ItemError("ids must be an array")
                 ids = {_rid(x) for x in p["ids"]}
-                n_deleted += reconcile(conn, src, ptype, to_ms(lo), to_ms(hi), ids, ts)
+                by_present += reconcile(conn, src, ptype, to_ms(lo), to_ms(hi), ids, ts)
+                n_present += 1
             except ItemError as exc:
+                n_refused += 1
                 if len(errors) < MAX_ERRORS:
                     code = "reconcile_refused" if "empty ids" in str(exc) else "schema"
                     errors.append({"index": pi, "key": f"present[{pi}]", "code": code, "message": str(exc)})
                 continue
 
-        response = {"batch_id": batch_id, **totals, "deleted": n_deleted, "deleted_unknown": n_unknown,
-                    "by_type": by_type, "errors": errors}
+        n_deleted = by_key + by_present
+        response = {"batch_id": batch_id, **totals, "deleted": n_deleted, "deleted_by_key": by_key,
+                    "deleted_by_present": by_present, "deleted_unknown": n_unknown, "present": n_present,
+                    "present_refused": n_refused, "by_type": by_type, "errors": errors}
         conn.execute(
             "INSERT INTO batches (batch_id, device_id, received_ms, response_json) VALUES (?,?,?,?)",
             (batch_id, device_id, ts, _canon(response)),
         )
         types_msg = ",".join(f"{t}:{c['accepted']}/{c['duplicates']}/{c['rejected']}" for t, c in by_type.items())
-        log(conn, "receive", "warn" if totals["rejected"] else "info", "batch_ok",
-            f"accepted={totals['accepted']} duplicates={totals['duplicates']} rejected={totals['rejected']}"
-            f" updated={updated} deleted={n_deleted} deleted_unknown={n_unknown} types={types_msg}"[:1000],
+        n_del_items = len(body.get("deleted") or [])
+        n_present_items = len(body.get("present") or [])
+        del_msg = ""
+        if n_del_items or n_present_items:
+            del_msg = (f" deleted_items={n_del_items} deleted={n_deleted} (by_key={by_key} by_present={by_present})"
+                       f" deleted_unknown={n_unknown} present={n_present}/{n_present_items} present_refused={n_refused}")
+        log(conn, "receive", "warn" if totals["rejected"] or n_refused else "info", "batch_ok",
+            (f"accepted={totals['accepted']} duplicates={totals['duplicates']} rejected={totals['rejected']}"
+             f" updated={updated}{del_msg} types={types_msg}")[:1000],
             batch_id, device_id)
     return response
 

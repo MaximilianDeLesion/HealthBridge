@@ -38,6 +38,10 @@ def read_mcp_state(settings: Settings) -> dict:
         return {}
 
 
+# Optional v1 capabilities (PROTOCOL.md, GET /v1/hello): the phone sends deleted/present only when listed.
+FEATURES = ("deleted", "present")
+
+
 def status_payload(conn, settings: Settings) -> dict:
     counts: dict[str, int] = {}
     for r in conn.execute("SELECT type, COUNT(*) AS n FROM records WHERE deleted_ms IS NULL GROUP BY type"):
@@ -205,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.db_lock:
             paired = auth.device_for_token(self.server.db, self._token()) is not None
         self._send(200, {"proto": PROTO, "server": "healthbridge", "version": __version__,
-                         "name": self.server.settings.name, "paired": paired})
+                         "name": self.server.settings.name, "paired": paired, "features": list(FEATURES)})
 
     def pair(self) -> None:
         body = self._read_json()

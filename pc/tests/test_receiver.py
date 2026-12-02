@@ -14,7 +14,10 @@ def test_hello_unpaired(server):
     p = fake_phone.Phone("127.0.0.1", port, fp)
     h = p.hello()
     assert h["proto"] == 1 and h["server"] == "healthbridge" and h["paired"] is False
-    assert h["version"] == "0.1.0" and h["name"]
+    from healthbridge import __version__
+
+    assert h["version"] == __version__ and h["name"]
+    assert set(h["features"]) >= {"deleted", "present"}  # PROTOCOL.md, GET /v1/hello
 
 
 def test_pin_mismatch_refused(server):

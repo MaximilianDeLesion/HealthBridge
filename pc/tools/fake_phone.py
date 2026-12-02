@@ -381,7 +381,11 @@ def run(pair: dict, state_path: Path, *, repeat: int = 2, new_batch_id: bool = F
         summary["new_batch_id"] = res
         out(f"same records, new batch_id {again['batch_id'][:8]}: accepted={res['accepted']} "
             f"duplicates={res['duplicates']} rejected={res['rejected']}")
-    if delete_last or reconcile:
+    features = set(hello.get("features") or [])
+    if (delete_last or reconcile) and not {"deleted", "present"} <= features:
+        out("receiver is outdated (no deleted/present in /v1/hello features): deletions not sent — restart it")
+        summary["deletions"] = None
+    elif delete_last or reconcile:
         deleted, present = workout_deletions(records_batch, delete_last, reconcile)
         res = phone.send(deletion_batch(device_id, deleted, present))
         summary["deletions"] = res

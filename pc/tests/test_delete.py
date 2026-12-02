@@ -34,6 +34,7 @@ def test_deleted_workout_hidden_everywhere(conn, settings):
     pk = next(w["id"] for w in q.get_workouts()["workouts"] if w["start"] == swim["start"])
     res = _del(conn, [{"source": "samsung_sdk", "type": "exercise_session", "id": swim["id"]}])
     assert (res["deleted"], res["deleted_unknown"], res["errors"]) == (1, 0, [])
+    assert (res["deleted_by_key"], res["deleted_by_present"], res["present"], res["present_refused"]) == (1, 0, 0, 0)
     q = Queries(conn, settings)
     assert all(w["start"] != swim["start"] for w in q.get_workouts()["workouts"])
     assert q.get_records("exercise_session")["count"] == 2
@@ -87,6 +88,7 @@ def test_reconcile_window(conn, settings):
                 "ids": [ws[1]["id"], ws[3]["id"]]}]
     res = _del(conn, [], present=present)
     assert res["deleted"] == 2 and res["errors"] == []
+    assert (res["deleted_by_present"], res["present"], res["present_refused"]) == (2, 1, 0)
     live = {r[0] for r in conn.execute("SELECT rec_id FROM records WHERE type='exercise_session' AND deleted_ms IS NULL")}
     assert live == {ws[0]["id"], ws[1]["id"], ws[3]["id"], "hc-1"}  # other source untouched
 
@@ -97,6 +99,7 @@ def test_reconcile_empty_ids_guard(conn):
     p = {"source": "samsung_sdk", "type": "exercise_session", "from": first, "to": "2099-01-01T00:00:00+00:00", "ids": []}
     res = _del(conn, [], present=[p])
     assert res["deleted"] == 0 and res["errors"][0]["code"] == "reconcile_refused"
+    assert (res["present"], res["present_refused"]) == (0, 1)
     # a small window with fewer records may legitimately become empty
     p2 = dict(p, type="body_composition", **{"from": "2000-01-01T00:00:00+00:00"})
     ingest_batch(conn, batch([rec(rtype="body_composition", rid="b-x", source="samsung_sdk", end=None,
@@ -161,3 +164,18 @@ def test_fake_phone_deletions_end_to_end(server, conn, settings, tmp_path):
     ro = connect_ro(settings.db_path)
     assert Queries(ro, settings).get_workouts()["count"] == 1
     ro.close()
+
+
+def test_deletion_counts_in_receiver_log(phone, conn):
+    """The receiver log (/v1/log) shows whether deletions arrived: items sent, records hidden, refused."""
+    w = rec(rtype="exercise_session", rid="w-log", source="samsung_sdk", values={"sport": "running"})
+    phone.send(batch([w], batch_id="log-1"))
+    b = batch(batch_id="log-2")
+    b["deleted"] = [{"source": "samsung_sdk", "type": "exercise_session", "id": "w-log"},
+                    {"source": "samsung_sdk", "type": "exercise_session", "id": "nope"}]
+    res = phone.send(b)
+    assert (res["deleted"], res["deleted_unknown"]) == (1, 1)
+    msg = next(e["message"] for e in phone.log()["entries"] if e.get("batch_id") == "log-2")
+    assert "deleted_items=2 deleted=1 (by_key=1 by_present=0) deleted_unknown=1" in msg
+    plain = next(e["message"] for e in phone.log()["entries"] if e.get("batch_id") == "log-1")
+    assert "deleted" not in plain  # batches without deletions keep the short line
