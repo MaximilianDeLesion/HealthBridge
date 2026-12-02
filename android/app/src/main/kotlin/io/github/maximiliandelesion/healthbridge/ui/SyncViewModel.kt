@@ -95,6 +95,18 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Открыли приложение: если включено «Автоматически», есть сеть и доступ к ней — синхронизировать сразу
+     * (не чаще раза в [OPEN_SYNC_EVERY] и не поверх идущей синхронизации).
+     */
+    fun syncOnOpen() {
+        val s = _state.value
+        if (s.paired == null || !store.autoEnabled || !s.localNetworkOk || s.busy || SyncRunner.busy) return
+        val recent = store.lastOkAt?.let { java.time.Duration.between(it, java.time.Instant.now()) < OPEN_SYNC_EVERY } == true
+        if (recent && SyncRunner.outbox(getApplication()).size == 0) return
+        sync(dryRun = false)
+    }
+
     fun setAuto(enabled: Boolean) {
         store.autoEnabled = enabled
         SyncScheduler.ensure(getApplication())
@@ -226,6 +238,10 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
             })
         }
         refreshAuto()
+    }
+
+    companion object {
+        val OPEN_SYNC_EVERY: java.time.Duration = java.time.Duration.ofMinutes(5)
     }
 
     private fun describe(e: Exception): String = when (e) {

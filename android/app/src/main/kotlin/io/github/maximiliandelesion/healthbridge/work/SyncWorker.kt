@@ -39,11 +39,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val via = when {
             SyncScheduler.TAG_WIFI in tags -> "Wi-Fi"
             SyncScheduler.TAG_PERIODIC in tags -> "по расписанию"
+            SyncScheduler.TAG_FOLLOWUP in tags -> "повтор после Wi-Fi"
             else -> "фон"
         }
         store.autoStatus = "${now()} ($via) — ${shortText(report)}"
         Log.i(TAG, "background sync ok=${report.ok} pending=${report.pending} retry=${report.retryLater}")
-        return if (report.retryLater) retryOrGiveUp() else Result.success()
+        if (report.retryLater) return retryOrGiveUp()
+        if (SyncScheduler.TAG_WIFI in tags) SyncScheduler.followUp(applicationContext)
+        return Result.success()
     }
 
     private fun retryOrGiveUp(): Result = if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.success()

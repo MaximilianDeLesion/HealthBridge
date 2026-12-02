@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshEnvironment()
         syncViewModel.refreshAuto()
+        syncViewModel.syncOnOpen()
     }
 
     /**

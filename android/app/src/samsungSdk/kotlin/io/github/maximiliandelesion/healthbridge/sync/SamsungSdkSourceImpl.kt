@@ -168,7 +168,17 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
                 val onDelete: (String) -> Unit = { uid ->
                     kind.recordType?.let { out.deleted += DeletedItem(SdkMapping.SOURCE, it, uid) }
                 }
-                return SdkRead(readChanges(s, changesSince, changesBuilder, onPoint, onDelete))
+                val seen = HashSet<String>()
+                var n = readChanges(s, changesSince, changesBuilder, { p -> seen += p.uid; onPoint(p) }, onDelete)
+                // Тренировки и сон с часов доходят до телефона с задержкой, и время их изменения в SDK может
+                // оказаться раньше отметки — поэтому их последние дни перечитываются ещё и по времени (повторы
+                // приёмник считает duplicates).
+                if (kind in REREAD_KINDS) {
+                    n += readByTime(s, maxOf(from, Instant.now().minus(REREAD_WINDOW)), readBuilder) { p ->
+                        if (p.uid !in seen) onPoint(p)
+                    }.points
+                }
+                return SdkRead(n)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -387,6 +397,8 @@ class SamsungSdkSourceImpl(context: Context) : SamsungSdkSource {
         /** Предохранитель на тип за одну синхронизацию. */
         private const val MAX_POINTS = 200_000
         private val FALLBACK_DAYS: Duration = Duration.ofDays(3)
+        private val REREAD_KINDS = setOf(SdkKind.EXERCISE, SdkKind.SLEEP)
+        private val REREAD_WINDOW: Duration = Duration.ofDays(2)
         private const val AGGREGATE_LOOKBACK_DAYS = 3L
     }
 }

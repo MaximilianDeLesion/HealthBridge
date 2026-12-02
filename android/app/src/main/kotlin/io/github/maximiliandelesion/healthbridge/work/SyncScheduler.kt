@@ -32,8 +32,12 @@ object SyncScheduler {
     private const val TAG = "HealthBridgeWork"
     const val WORK_WIFI = "sync-wifi"
     const val WORK_PERIODIC = "sync-periodic"
+    const val WORK_FOLLOWUP = "sync-followup"
     const val TAG_WIFI = "wifi"
     const val TAG_PERIODIC = "periodic"
+    const val TAG_FOLLOWUP = "followup"
+    /** Через столько после синхронизации по Wi-Fi — ещё одна: данные с часов доходят до телефона не сразу. */
+    val FOLLOWUP_DELAY: Duration = Duration.ofMinutes(20)
     val PERIOD: Duration = Duration.ofHours(1)
     /** Сразу после успешной синхронизации (и пустой очереди) событие Wi-Fi новую не запускает. */
     private val DEBOUNCE: Duration = Duration.ofMinutes(2)
@@ -63,6 +67,7 @@ object SyncScheduler {
         val wm = WorkManager.getInstance(app)
         wm.cancelUniqueWork(WORK_WIFI)
         wm.cancelUniqueWork(WORK_PERIODIC)
+        wm.cancelUniqueWork(WORK_FOLLOWUP)
         runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(pendingIntent(app)) }
     }
 
@@ -86,6 +91,17 @@ object SyncScheduler {
             .build()
         wm.enqueueUniqueWork(WORK_WIFI, ExistingWorkPolicy.REPLACE, req)
         Log.i(TAG, "sync scheduled on Wi-Fi")
+    }
+
+    /** Ещё одна синхронизация через [FOLLOWUP_DELAY] после возвращения домой (после успешной по Wi-Fi). */
+    fun followUp(context: Context) {
+        val req = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(constraints)
+            .setInitialDelay(FOLLOWUP_DELAY.toMinutes(), TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .addTag(TAG_FOLLOWUP)
+            .build()
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(WORK_FOLLOWUP, ExistingWorkPolicy.REPLACE, req)
     }
 
     private fun pendingIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
