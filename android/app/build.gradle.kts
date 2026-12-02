@@ -8,7 +8,12 @@ plugins {
 
 android {
     namespace = "io.github.maximiliandelesion.healthbridge"
-    compileSdk = 37
+    // Compose из BOM 2026.11 требует compileSdk не ниже 37.1.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.maximiliandelesion.healthbridge"
