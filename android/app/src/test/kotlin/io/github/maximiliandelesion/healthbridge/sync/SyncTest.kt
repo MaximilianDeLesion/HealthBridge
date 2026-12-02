@@ -184,6 +184,19 @@ class SyncTest {
     }
 
     @Test
+    fun old_receiver_is_detectable() {
+        // Приёмник до удалений: в hello нет features, в ответе на пакет нет поля deleted.
+        val oldHello = ProtocolJson.decodeFromString<HelloResponse>("""{"proto":1,"server":"healthbridge","version":"0.1.0","name":"PC","paired":true}""")
+        assertTrue(oldHello.features.isEmpty())
+        val newHello = ProtocolJson.decodeFromString<HelloResponse>("""{"proto":1,"version":"0.2.0","features":["deleted","present"]}""")
+        assertTrue(SyncEngine.FEATURE_DELETED in newHello.features && SyncEngine.FEATURE_PRESENT in newHello.features)
+        assertNull(ProtocolJson.decodeFromString<BatchResult>("""{"batch_id":"x","accepted":1,"duplicates":0,"rejected":0,"errors":[]}""").deleted)
+        val r = ProtocolJson.decodeFromString<BatchResult>("""{"batch_id":"x","deleted":0,"present":1,"present_refused":0}""")
+        assertEquals(0, r.deleted)
+        assertEquals(1, r.present)
+    }
+
+    @Test
     fun record_kinds_have_types() {
         assertEquals("exercise_session", SdkKind.EXERCISE.recordType)
         assertNull(SdkKind.HEART_RATE.recordType)

@@ -65,13 +65,24 @@ data class BatchResult(
     val accepted: Int = 0,
     val duplicates: Int = 0,
     val rejected: Int = 0,
-    val deleted: Int = 0,
+    /** null — приёмник не знает про удаления (старая версия): поле отсутствует в ответе. */
+    val deleted: Int? = null,
     @SerialName("deleted_unknown") val deletedUnknown: Int = 0,
+    val present: Int = 0,
+    @SerialName("present_refused") val presentRefused: Int = 0,
     val errors: List<BatchErrorItem> = emptyList(),
 )
 
 @Serializable
-data class HelloResponse(val proto: Int = 0, val server: String = "", val version: String = "", val name: String = "", val paired: Boolean = false)
+data class HelloResponse(
+    val proto: Int = 0,
+    val server: String = "",
+    val version: String = "",
+    val name: String = "",
+    val paired: Boolean = false,
+    /** Необязательные возможности приёмника (docs/PROTOCOL.md, GET /v1/hello): deleted, present. */
+    val features: List<String> = emptyList(),
+)
 
 @Serializable
 data class PairRequest(

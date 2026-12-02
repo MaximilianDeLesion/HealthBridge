@@ -110,7 +110,9 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         val hello = client.hello()
         store.lastHost = s.host
         store.lastPort = port
-        _state.update { it.copy(checkedFp = client.seenFingerprint, checkedName = hello.name, message = "ПК найден: ${hello.name}, протокол ${hello.proto}") }
+        _state.update { it.copy(checkedFp = client.seenFingerprint, checkedName = hello.name, message = "ПК найден: ${hello.name}, протокол ${hello.proto}, приёмник ${hello.version}" +
+            if (hello.features.containsAll(listOf(SyncEngine.FEATURE_DELETED, SyncEngine.FEATURE_PRESENT))) "" else
+                ". Приёмник не принимает удаления — обновите и перезапустите его") }
     }
 
     /** Шаг 2: сопряжение по одноразовому ключу; отпечаток запоминается и дальше проверяется при каждом соединении. */
@@ -144,6 +146,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(summary = report.summaryText(), message = when {
                 report.error != null -> report.error
+                report.receiverOutdated -> SyncEngine.OUTDATED_TEXT
                 report.ok -> if (dryRun) "Пробный прогон завершён" else "Синхронизация завершена"
                 else -> "Есть ошибки — см. итог ниже; данные этих типов уйдут при следующей синхронизации"
             })
