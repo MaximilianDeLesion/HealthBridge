@@ -56,8 +56,8 @@
 }
 ```
 Тренировки (`type` = `exercise_session`) могут нести `values.laps` и `values.segments` — массивы объектов
-с полями `start`, `end` и значениями с единицами в именах (`distance_m`, `duration_s`, `stroke`...).
-Приёмник раскладывает их в таблицу `workouts`.
+с полями `start`, `end` (необязательны) и значениями с единицами в именах (`distance_m`, `duration_s`, `stroke`...),
+и объект `values.swim` (итоги заплыва, см. «Отрезки плавания»). Приёмник раскладывает их в таблицу `workouts`.
 
 Ответ 200:
 ```json
@@ -119,8 +119,76 @@
 | `steps` | запись за интервал | `count` |
 | `distance` | запись за интервал | `distance_m` |
 | `active_calories_burned` | запись за интервал | `energy_kcal` |
-| `sleep_session` | запись (start–end), ночь относится к дню окончания | `duration_s`, стадии `deep_s`, `rem_s`, `light_s`... |
+| `sleep_session` | запись (start–end), ночь относится к дню окончания | `duration_s`, стадии `deep_s`, `rem_s`, `light_s`..., `sleep_score` |
 | `resting_heart_rate` | мгновенная запись (без `end`) | `bpm` |
-| `weight` | мгновенная запись | `weight_kg` |
+| `weight` | мгновенная запись | `weight_kg` (сводки берут вес и из `body_composition`) |
 | `exercise_session` | запись (start–end) | `sport`, `distance_m`, `avg_hr_bpm`, `max_hr_bpm`, `energy_kcal`, `laps`, `segments` |
 | `heart_rate` | ряд (`series`), `unit` = `bpm` | точки `[время, число]` |
+
+## Источник `samsung_sdk` (добавлено в S3)
+Samsung Health Data SDK — основной источник (итог пробы SDK). Изменения совместимы с v1: только новые
+необязательные поля и типы.
+
+### Ключи и общие поля
+- `id` — `uid` точки SDK (`HealthDataPoint.uid`). Если в одной точке несколько сессий (тренировка, сон),
+  первая получает `<uid>`, следующие — `<uid>#2`, `<uid>#3`… (номер по порядку в точке).
+- Суточные агрегаты (шаги, сводка активности) и Energy score: `id` = `daily:ГГГГ-ММ-ДД` (местный день),
+  `start` — местная полночь, `end` — следующая полночь (у Energy score `end` нет). Пересчитанный за день агрегат
+  приходит с тем же ключом и обновляет запись.
+- `origin_app` — `DataSource.appId`; `device` — имя устройства, если SDK его отдаёт, иначе нет поля.
+- Время — момент точки SDK со смещением её `zoneOffset` (если нет — смещение телефона).
+
+### Типы
+| SDK | `type` | Вид | Поля `values` |
+|---|---|---|---|
+| EXERCISE (каждая сессия) | `exercise_session` | запись | `sport` (имя вида SDK в snake_case: `pool_swimming`, `running`…), `title`, `duration_s`, `distance_m`, `energy_kcal`, `avg_hr_bpm`, `max_hr_bpm`, `min_hr_bpm`, `avg_speed_m_s`, `max_speed_m_s`, `avg_cadence_per_min`, `max_cadence_per_min`, `avg_power_w`, `max_power_w`, `altitude_gain_m`, `altitude_loss_m`, `count`, `count_type`, `vo2max_ml_kg_min`, `auto_detected`, `swim`, `laps` |
+| журнал тренировки (пульс) | `exercise_heart_rate` | ряд, `ref` = `id` тренировки, `unit` = `bpm` | точки `[время, число]` |
+| SLEEP (каждая сессия) | `sleep_session` | запись | `duration_s`, `awake_s`, `light_s`, `deep_s`, `rem_s`, `sleep_score`, `stages` (`[{start, end, stage}]`, `stage`: `awake`/`light`/`deep`/`rem`) |
+| HEART_RATE | `heart_rate` | ряд, `bpm` | точка на каждый элемент ряда SDK (или одна точка, если ряда нет) |
+| BLOOD_OXYGEN | `oxygen_saturation` | ряд, `pct` | то же |
+| SKIN_TEMPERATURE | `skin_temperature` | ряд, `c` | то же |
+| ENERGY_SCORE | `energy_score` | мгновенная запись за день | `score` |
+| STEPS (агрегат по дням) | `steps` | запись за день | `count` |
+| ACTIVITY_SUMMARY (агрегат по дням) | `activity_summary` | запись за день | `active_time_s`, `active_energy_kcal`, `total_energy_kcal`, `distance_m` |
+| FLOORS_CLIMBED | `floors_climbed` | запись | `floors` |
+| BODY_COMPOSITION | `body_composition` | мгновенная запись | `weight_kg`, `height_cm`, `body_fat_pct`, `body_fat_mass_kg`, `skeletal_muscle_pct`, `skeletal_muscle_mass_kg`, `muscle_mass_kg`, `fat_free_mass_kg`, `total_body_water_kg`, `bmi`, `bmr_kcal` |
+| WATER_INTAKE | `hydration` | запись | `volume_ml` |
+| NUTRITION | `nutrition` | запись | `meal_type`, `title`, `energy_kcal`, `protein_g`, `fat_g`, `saturated_fat_g`, `carbohydrate_g`, `sugar_g`, `fiber_g`, `cholesterol_mg`, `sodium_mg`, `potassium_mg` |
+| BLOOD_PRESSURE | `blood_pressure` | мгновенная запись | `systolic_mmhg`, `diastolic_mmhg`, `mean_mmhg`, `pulse_bpm` |
+| BODY_TEMPERATURE | `body_temperature` | мгновенная запись | `temp_c` |
+| BLOOD_GLUCOSE | `blood_glucose` | мгновенная запись | `glucose_mmol_l` |
+
+Маршруты тренировок (координаты) в S3 не передаются.
+
+### Отрезки плавания (SwimmingLog)
+У тренировки с `SwimmingLog` в `values` есть объект `swim` и массив `laps` (один элемент — одна длина бассейна,
+в порядке SDK):
+```json
+"swim": {"pool_length": 25, "pool_length_unit": "meter", "pool_length_m": 25,
+         "distance_m": 1500, "duration_s": 1980, "lengths": 60},
+"laps": [{"index": 1, "interval": 1, "duration_s": 31.5, "strokes": 18, "stroke": "freestyle", "distance_m": 25}]
+```
+- `pool_length`, `pool_length_unit` — как в SDK; `pool_length_m` — длина в метрах (ярды × 0,9144).
+- `distance_m`, `duration_s` в `swim` — итоги заплыва из SwimmingLog (могут отличаться от итогов тренировки).
+- `laps[]`: `index` — номер с 1, `interval` — номер серии из SDK как есть, `duration_s`, `strokes` — число гребков,
+  `stroke`: `freestyle`, `breaststroke`, `backstroke`, `butterfly`, `kickboard`, `mixed` (неизвестный стиль — без поля),
+  `distance_m` — длина бассейна в метрах. Времени начала у отрезков SDK нет, поэтому `start`/`end` в `laps`
+  необязательны (у Health Connect они есть).
+- Отрезков может не быть совсем (бывает у части заплывов) — тогда есть только `swim`.
+
+### Дедупликация с Health Connect (по origin)
+- Телефон: пока SDK подключён и разрешение на тип выдано, записи Health Connect, у которых
+  `dataOrigin` = Samsung Health (`com.sec.android.app.shealth`), не отправляются — их отдаёт SDK. Записи других
+  приложений (встроенный трекер телефона, сторонние приложения) идут с `source: health_connect`. Если SDK
+  недоступен, Health Connect отправляет всё, в том числе записи Samsung Health.
+- ПК (страховка для старых данных): MCP не показывает записи `health_connect` с `origin_app` = Samsung Health,
+  если в хранилище есть записи `samsung_sdk` того же `type`. Суммы за день (`steps`, `distance`,
+  `active_calories_burned`) берутся из одного источника на день: `samsung_sdk`, если у него есть данные за этот день,
+  иначе остальные источники. Хранилище ничего не удаляет — фильтр только при чтении.
+
+### Учёт изменений (телефон, A-7, A-8)
+- Первая синхронизация — за последние 30 дней (настраивается).
+- Дальше SDK читается через `readChanges` с момента последней успешной синхронизации типа минус 10 минут
+  (запас); суточные агрегаты перечитываются за последние 3 дня. Health Connect — по токену изменений на тип;
+  истёкший токен → перечитать 30 дней. Повторно отправленные записи приёмник считает `duplicates`.
+- Удаления в источнике в S3 не передаются (открытый вопрос).
