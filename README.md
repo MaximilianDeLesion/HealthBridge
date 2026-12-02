@@ -59,24 +59,14 @@ Galaxy Watch ─► Samsung Health ─► Health Connect / Samsung Health Data S
 
 APK из CI собран **без** Samsung Health Data SDK: карточка «Проба SDK» в нём пишет, что SDK не включён.
 
-## Проба Samsung Health Data SDK (локальная сборка)
+## Полный набор данных (Samsung Health Data SDK)
 
-Samsung не разрешает распространять библиотеку SDK, поэтому её нет ни в репозитории, ни в APK из CI.
-APK с SDK собирается на своём ПК:
-
-1. Скачайте Samsung Health Data SDK с [developer.samsung.com/health/data](https://developer.samsung.com/health/data/overview.html)
-   (условия Samsung принимаете сами) и положите `samsung-health-data-api-*.aar` из архива в `android/libs/`
-   (папка в `.gitignore`).
-2. Нужны JDK 17 и Android SDK (`platforms;android-37.2`, `build-tools;37.0.0`), переменная `ANDROID_HOME`.
-3. Путь к проекту должен быть из латиницы (AGP не собирает из пути с кириллицей), например
-   `subst H: "<папка проекта>"`, затем в `H:\android`: `.\gradlew.bat assembleDebug`.
-   В выводе Gradle будет строка `Samsung Health Data SDK включён`.
-4. На телефоне включите режим разработчика Samsung Health: Настройки → О Samsung Health → 10 раз нажмите на версию →
-   Developer mode → «Developer Mode for Data Read». Без партнёрства с Samsung SDK читает данные только в этом режиме.
-5. В HealthBridge в карточке «Samsung Health Data SDK — проба»: «Разрешения SDK» → «Запустить пробу» →
-   «Скопировать отчёт SDK». В отчёте, как и в отчёте каталога, нет значений здоровья.
-
-APK с SDK подписан локальным отладочным ключом: перед установкой удалите версию из CI.
+Готовые APK (GitHub Actions и релизы) собраны **без** Samsung Health Data SDK и читают только Health Connect.
+Туда Samsung Health передаёт не всё: нет отрезков плавания, почти нет сна и восстановления.
+Полный набор, как в Samsung Health, даёт сборка с SDK. Samsung не разрешает распространять библиотеку SDK,
+поэтому такую сборку каждый делает сам: скачивает SDK у Samsung, собирает APK скриптом и включает режим разработчика
+Samsung Health. Пошаговая инструкция с ограничениями (режим разработчика Samsung предназначен для разработчиков
+и может измениться) — [docs/SDK_SETUP.md](docs/SDK_SETUP.md). Скрипт для Windows: `android/tools/build-with-sdk.ps1`.
 
 ## Лицензия
 

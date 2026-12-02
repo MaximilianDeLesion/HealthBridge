@@ -10,9 +10,12 @@ plugins {
     alias(libs.plugins.kotlin.serialization) apply false
 }
 
-val externalBuildRoot: File? = System.getenv("LOCALAPPDATA")
-    ?.takeIf { it.isNotBlank() && System.getenv("CI").isNullOrBlank() }
-    ?.let { File(it, "HealthBridge-build") }
+// HEALTHBRIDGE_BUILD_DIR задаёт папку явно (например, если в пути профиля Windows есть кириллица —
+// так делает android/tools/build-with-sdk.ps1).
+val externalBuildRoot: File? = System.getenv("HEALTHBRIDGE_BUILD_DIR")?.takeIf { it.isNotBlank() }?.let { File(it) }
+    ?: System.getenv("LOCALAPPDATA")
+        ?.takeIf { it.isNotBlank() && System.getenv("CI").isNullOrBlank() }
+        ?.let { File(it, "HealthBridge-build") }
 
 if (externalBuildRoot != null) {
     allprojects {

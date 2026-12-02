@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.maximiliandelesion.healthbridge.report.SamsungHealthInfo
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkConnectionStatus
+import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkHints
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkReportFormatter
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkTypeStatus
 
@@ -25,6 +26,7 @@ class SdkProbeActions(
     val onResolve: () -> Unit,
     val onScan: () -> Unit,
     val onCopyReport: () -> Unit,
+    val onOpenGuide: () -> Unit,
 )
 
 /** Карточка «Samsung Health Data SDK»: версия Samsung Health и проба SDK. */
@@ -42,18 +44,23 @@ fun SdkProbeCard(sh: SamsungHealthInfo?, state: SdkProbeUiState, actions: SdkPro
                 }
             }
             if (!state.included) {
+                Text("Эта сборка без Samsung Health Data SDK.")
                 Text(
-                    "Эта сборка без библиотеки SDK (APK из CI). Пробу SDK делает APK, собранный на ПК с AAR Samsung.",
+                    "Без SDK доступно только то, что Samsung Health передаёт в Health Connect (без отрезков плавания, " +
+                        "почти без сна и восстановления). Для полного набора данных соберите приложение сами: " +
+                        "библиотеку SDK Samsung распространять не разрешает, поэтому её нет в готовых сборках.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                OutlinedButton(onClick = actions.onOpenGuide) { Text("Инструкция: сборка с SDK") }
                 return@Column
             }
             Text("SDK ${state.sdkVersion ?: "?"} · только чтение", style = MaterialTheme.typography.bodySmall)
-            Text(
-                "Нужен режим разработчика: Samsung Health → Настройки → О Samsung Health → 10 раз нажать на версию → " +
-                    "Developer mode → включить «Developer Mode for Data Read».",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            if (state.connection?.status != SdkConnectionStatus.CONNECTED) {
+                Text(
+                    "Нужен режим разработчика Samsung Health: ${SdkHints.DEVELOPER_MODE_STEPS}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
 
             state.connection?.let { c ->
                 Text("Подключение: ${c.status.titleRu}" + (c.error?.let { " — $it" } ?: ""))
@@ -61,6 +68,9 @@ fun SdkProbeCard(sh: SamsungHealthInfo?, state: SdkProbeUiState, actions: SdkPro
                 if (c.status == SdkConnectionStatus.CONNECTED) {
                     Text("Разрешения на чтение: ${c.granted.size} из ${c.granted.size + c.missing.size}")
                 }
+            }
+            (SdkHints.forConnection(state.connection) ?: SdkHints.forScan(state.scan))?.let {
+                Text(it, color = MaterialTheme.colorScheme.tertiary)
             }
 
             val p = state.progress
@@ -83,6 +93,7 @@ fun SdkProbeCard(sh: SamsungHealthInfo?, state: SdkProbeUiState, actions: SdkPro
                     Text(if (state.scan == null) "Запустить пробу" else "Повторить пробу")
                 }
                 OutlinedButton(onClick = actions.onCopyReport, enabled = !state.busy) { Text("Скопировать отчёт SDK") }
+                OutlinedButton(onClick = actions.onOpenGuide) { Text("Инструкция") }
             }
 
             state.scan?.let { scan ->

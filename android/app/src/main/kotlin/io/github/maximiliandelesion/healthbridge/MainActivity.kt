@@ -3,6 +3,8 @@ package io.github.maximiliandelesion.healthbridge
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -16,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.maximiliandelesion.healthbridge.ui.CatalogActions
 import io.github.maximiliandelesion.healthbridge.ui.CatalogScreen
 import io.github.maximiliandelesion.healthbridge.ui.CatalogViewModel
+import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkHints
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkReportFormatter
 import io.github.maximiliandelesion.healthbridge.ui.HealthBridgeTheme
 import io.github.maximiliandelesion.healthbridge.ui.SdkProbeActions
@@ -49,6 +52,10 @@ class MainActivity : ComponentActivity() {
             onResolve = { if (!sdkViewModel.resolve(this)) toast("У этой ошибки нет автоматического решения") },
             onScan = { sdkViewModel.scan() },
             onCopyReport = { copySdkReport() },
+            onOpenGuide = {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SdkHints.GUIDE_URL))) }
+                    .onFailure { toast("Не удалось открыть браузер: ${SdkHints.GUIDE_URL}") }
+            },
         )
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
