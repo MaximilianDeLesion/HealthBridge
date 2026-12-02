@@ -1,0 +1,347 @@
+"""HTTPS receiver: /v1/hello, /v1/pair, /v1/records, /v1/status, /v1/log (docs/PROTOCOL.md)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
+from urllib.parse import parse_qs, urlsplit
+
+from healthbridge import PROTO, __version__, auth, netutil, tls
+from healthbridge.config import Settings, ensure_home
+from healthbridge.db import connect_rw, log
+from healthbridge.ingest import BatchError, ingest_batch
+from healthbridge.timeutil import TimeError, ms_to_iso, now_iso, parse_iso, to_ms
+
+logger = logging.getLogger("healthbridge.receiver")
+VERSION_RE = re.compile(r"^/v(\d+)(/|$)")
+LOG_LIMIT = 500
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def read_mcp_state(settings: Settings) -> dict:
+    try:
+        return json.loads(settings.mcp_state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def status_payload(conn, settings: Settings) -> dict:
+    counts: dict[str, int] = {}
+    for r in conn.execute("SELECT type, COUNT(*) AS n FROM records GROUP BY type"):
+        counts[r["type"]] = r["n"]
+    for r in conn.execute("SELECT type, COUNT(*) AS n FROM series GROUP BY type"):
+        counts[r["type"]] = counts.get(r["type"], 0) + r["n"]
+    last = conn.execute("SELECT MAX(received_ms) AS m FROM batches").fetchone()["m"]
+    total = conn.execute("SELECT COUNT(*) AS n FROM records").fetchone()["n"]
+    return {
+        "receiver": "ok",
+        "last_receive_at": ms_to_iso(last),
+        "last_mcp_call_at": read_mcp_state(settings).get("last_call_at"),
+        "counts": counts,
+        "db_records": total,
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: "ReceiverServer"
+    protocol_version = "HTTP/1.1"
+    server_version = f"healthbridge/{__version__}"
+    sys_version = ""
+    timeout = 60
+
+    # --- plumbing ---------------------------------------------------------------------------------
+    def log_message(self, fmt, *args):  # request line only, never bodies
+        logger.info("%s %s", self.client_address[0], fmt % args)
+
+    def _send(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, e: HttpError) -> None:
+        self._send(e.status, {"error": e.code, "message": e.message})
+
+    def _token(self) -> str | None:
+        h = self.headers.get("Authorization", "")
+        if h[:7].lower() == "bearer ":
+            return h[7:].strip()
+        return None
+
+    def _require_device(self) -> str:
+        with self.server.db_lock:
+            device_id = auth.device_for_token(self.server.db, self._token())
+            if device_id is None:
+                log(self.server.db, "auth", "warn", "unauthorized", f"{self.command} {self._path}")
+                raise HttpError(401, "unauthorized", "missing, invalid or revoked device token")
+            auth.touch(self.server.db, device_id)
+        return device_id
+
+    def _read_raw(self) -> bytes:
+        limit = self.server.settings.get("max_body_bytes")
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            chunks, total = [], 0
+            while True:
+                line = self.rfile.readline(1024)
+                size = int(line.split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
+                        pass
+                    break
+                total += size
+                if total > limit:
+                    raise HttpError(413, "batch_too_large", f"body larger than {limit} bytes")
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline(16)
+            return b"".join(chunks)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise HttpError(422, "schema", "bad Content-Length") from None
+        if length > limit:
+            self.close_connection = True
+            raise HttpError(413, "batch_too_large", f"body larger than {limit} bytes")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _read_json(self):
+        raw = self._read_raw()
+        enc = self.headers.get("Content-Encoding", "identity").strip().lower()
+        if enc == "gzip":
+            limit = self.server.settings.get("max_decoded_bytes")
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                data = d.decompress(raw, limit + 1)
+            except zlib.error:
+                raise HttpError(415, "unsupported_encoding", "body is not valid gzip") from None
+            if len(data) > limit or d.unconsumed_tail:
+                raise HttpError(413, "batch_too_large", f"decoded body larger than {limit} bytes")
+            raw = data
+        elif enc not in ("identity", ""):
+            raise HttpError(415, "unsupported_encoding", f"unsupported Content-Encoding: {enc}")
+        ctype = self.headers.get("Content-Type", "application/json").lower()
+        if "json" not in ctype:
+            raise HttpError(415, "unsupported_encoding", "Content-Type must be application/json")
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise HttpError(415, "unsupported_encoding", "body is not UTF-8 JSON") from None
+
+    # --- dispatch ---------------------------------------------------------------------------------
+    def _dispatch(self, method: str) -> None:
+        self._path = urlsplit(self.path).path
+        try:
+            client_ip = self.client_address[0]
+            if not self.server.client_allowed(client_ip):
+                with self.server.db_lock:
+                    log(self.server.db, "connect", "warn", "forbidden_network", "client outside local subnets")
+                raise HttpError(403, "forbidden_network", "client is not in a local network of this PC")
+            m = VERSION_RE.match(self._path)
+            if m and m.group(1) != str(PROTO):
+                raise HttpError(409, "proto_mismatch", f"protocol v{m.group(1)} is not supported; use /v{PROTO}")
+            route = {
+                ("GET", "/v1/hello"): self.hello,
+                ("POST", "/v1/pair"): self.pair,
+                ("POST", "/v1/records"): self.records,
+                ("GET", "/v1/status"): self.status,
+                ("GET", "/v1/log"): self.get_log,
+            }.get((method, self._path.rstrip("/") or "/"))
+            if route is None:
+                raise HttpError(404, "not_found", f"no such endpoint: {method} {self._path}")
+            route()
+        except HttpError as e:
+            self._error(e)
+        except (ConnectionError, TimeoutError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("internal error on %s %s", method, self._path)
+            try:
+                with self.server.db_lock:
+                    log(self.server.db, "receive", "error", "internal", type(exc).__name__)
+            except Exception:  # noqa: BLE001
+                pass
+            self._error(HttpError(500, "internal", f"internal receiver error: {type(exc).__name__}"))
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    # --- endpoints --------------------------------------------------------------------------------
+    def hello(self) -> None:
+        with self.server.db_lock:
+            paired = auth.device_for_token(self.server.db, self._token()) is not None
+        self._send(200, {"proto": PROTO, "server": "healthbridge", "version": __version__,
+                         "name": self.server.settings.name, "paired": paired})
+
+    def pair(self) -> None:
+        body = self._read_json()
+        if not isinstance(body, dict):
+            raise HttpError(422, "schema", "body must be a JSON object")
+        with self.server.db_lock:
+            token = auth.pair(self.server.db, body.get("pair_key"), body.get("device_id"), body.get("device_name"))
+        if token is None:
+            raise HttpError(403, "pair_key_invalid", "pair key is invalid, used or expired")
+        self._send(200, {"device_token": token, "device_id": body["device_id"]})
+
+    def records(self) -> None:
+        device_id = self._require_device()
+        try:
+            body = self._read_json()
+        except HttpError as e:
+            with self.server.db_lock:
+                log(self.server.db, "receive", "warn", e.code, e.message, device_id=device_id)
+            raise
+        batch_id = body.get("batch_id") if isinstance(body, dict) else None
+        if isinstance(body, dict) and isinstance(body.get("device_id"), str) and body["device_id"] != device_id:
+            with self.server.db_lock:
+                log(self.server.db, "auth", "warn", "unauthorized", "batch device_id does not match token",
+                    batch_id if isinstance(batch_id, str) else None, device_id)
+            raise HttpError(401, "unauthorized", "device_id of the batch does not match the token")
+        s = self.server.settings
+        with self.server.db_lock:
+            try:
+                result = ingest_batch(self.server.db, body, device_id,
+                                      max_records=s.get("max_records"), max_points=s.get("max_points"))
+            except BatchError as e:
+                log(self.server.db, "receive", "warn", e.code, e.message,
+                    batch_id if isinstance(batch_id, str) else None, device_id)
+                raise HttpError(e.status, e.code, e.message) from None
+        self._send(200, result)
+
+    def status(self) -> None:
+        self._require_device()
+        with self.server.db_lock:
+            payload = status_payload(self.server.db, self.server.settings)
+        self._send(200, payload)
+
+    def get_log(self) -> None:
+        self._require_device()
+        since = (parse_qs(urlsplit(self.path).query).get("since") or [""])[0].strip()
+        sql = "SELECT id, at, step, level, code, message, batch_id FROM sync_log"
+        args: tuple = ()
+        if since:
+            if since.isdigit():
+                sql += " WHERE id > ?"
+                args = (int(since),)
+            else:
+                try:
+                    sql += " WHERE at_ms > ?"
+                    args = (to_ms(parse_iso(since.replace(" ", "+"))),)
+                except TimeError:
+                    raise HttpError(422, "schema", "since must be a log id or ISO 8601 time with offset") from None
+        sql += " ORDER BY id DESC LIMIT ?"
+        with self.server.db_lock:
+            rows = [dict(r) for r in self.server.db.execute(sql, args + (LOG_LIMIT,))]
+        rows.reverse()
+        self._send(200, {"entries": rows})
+
+
+class ReceiverServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # Windows: SO_REUSEADDR would allow two receivers on one port
+
+    def __init__(self, settings: Settings, host: str, port: int, networks=None):
+        self.settings = settings
+        self.db = connect_rw(settings.db_path)
+        self.db_lock = threading.Lock()
+        self._networks = networks
+        self._networks_at = -1e9
+        self._cached_nets: list = []
+        self.ssl_context = tls.server_context(settings.tls_dir)
+        super().__init__((host, port), Handler)
+
+    def client_allowed(self, ip: str) -> bool:
+        nets = self._networks
+        if nets is None:
+            if time.monotonic() - self._networks_at > 30:
+                self._cached_nets = netutil.local_networks()
+                self._networks_at = time.monotonic()
+            nets = self._cached_nets
+        return netutil.client_allowed(ip, nets)
+
+    def finish_request(self, request, client_address):
+        # TLS handshake happens here, in the per-connection thread.
+        request.settimeout(30)
+        try:
+            tls_sock = self.ssl_context.wrap_socket(request, server_side=True)
+        except (OSError, ValueError) as exc:
+            logger.info("TLS handshake failed from %s: %s", client_address[0], type(exc).__name__)
+            return
+        try:
+            self.RequestHandlerClass(tls_sock, client_address, self)
+        finally:
+            try:
+                tls_sock.close()
+            except OSError:
+                pass
+
+    def shutdown_request(self, request):
+        try:
+            request.close()
+        except OSError:
+            pass
+
+    def server_close(self):
+        super().server_close()
+        self.db.close()
+
+
+def setup_logging(settings: Settings) -> None:
+    settings.log_dir.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    fh = RotatingFileHandler(settings.log_dir / "receiver.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    sh = logging.StreamHandler()
+    sh.setFormatter(fmt)
+    root = logging.getLogger("healthbridge")
+    root.setLevel(logging.INFO)
+    root.handlers = [fh, sh]
+
+
+def write_state(settings: Settings, host: str, port: int) -> None:
+    state = {"pid": os.getpid(), "host": host, "port": port, "started_at": now_iso()}
+    (settings.home / "receiver_state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def make_server(settings: Settings, host: str | None = None, port: int | None = None,
+                networks=None) -> ReceiverServer:
+    ensure_home(settings.home)
+    tls.ensure(settings.tls_dir, settings.name, netutil.lan_ipv4s())
+    host = host if host is not None else settings.get("bind")
+    port = port if port is not None else settings.port
+    return ReceiverServer(settings, host, port, networks=networks)
+
+
+def run(settings: Settings, host: str | None = None, port: int | None = None) -> int:
+    setup_logging(settings)
+    srv = make_server(settings, host, port)
+    h, p = srv.server_address[:2]
+    write_state(settings, h, p)
+    fp = tls.fingerprint((settings.tls_dir / tls.CERT_FILE).read_bytes())
+    with srv.db_lock:
+        log(srv.db, "start", "info", "receiver_started", f"port={p}")
+    logger.info("receiver listening on %s:%s, cert sha256 %s", h, p, fp)
+    logger.info("LAN addresses: %s", ", ".join(netutil.lan_ipv4s()) or "none")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        logger.info("stopping")
+    finally:
+        srv.server_close()
+    return 0
+

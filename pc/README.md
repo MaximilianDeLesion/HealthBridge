@@ -1,0 +1,59 @@
+# HealthBridge — ПК-часть
+
+Пакет `healthbridge`: HTTPS-приёмник данных с телефона (по [docs/PROTOCOL.md](../docs/PROTOCOL.md)),
+хранилище SQLite и MCP-сервер только на чтение для Claude Desktop. Python 3.11+, менеджер [uv](https://docs.astral.sh/uv/).
+
+## Установка
+Папка проекта лежит на Google Диске, поэтому окружение выносим из неё:
+
+```powershell
+cd pc
+$env:UV_PROJECT_ENVIRONMENT = "$env:LOCALAPPDATA\HealthBridge\venv"
+uv sync
+uv run pytest -q
+```
+
+`.python-version` = 3.13 (интерпретатор uv). Python из Microsoft Store не подходит: он работает в «песочнице» и
+перенаправляет запись в `%LOCALAPPDATA%`.
+
+## Команды
+| Команда | Что делает |
+|---|---|
+| `uv run healthbridge receiver` | HTTPS-приёмник на порту 8765; отвечает только клиентам из своих локальных подсетей |
+| `uv run healthbridge pair` | QR-код, одноразовый ключ (5 мин) и отпечаток сертификата; ждёт сопряжения |
+| `uv run healthbridge devices` | сопряжённые устройства |
+| `uv run healthbridge revoke <device_id>` | отозвать устройство (`--all` — все, `--purge` — удалить и его данные) |
+| `uv run healthbridge install-claude` | прописать MCP-сервер в конфиг Claude Desktop (с резервной копией; `--dry-run` — только показать) |
+| `uv run healthbridge mcp` | MCP-сервер по stdio; его запускает Claude Desktop, вручную не нужен |
+
+После `install-claude` перезапустите Claude Desktop полностью (через значок в трее).
+При первом запуске приёмника Windows спросит про брандмауэр — разрешите доступ в **частных** сетях.
+
+## Где данные
+`%USERPROFILE%\HealthBridge\` (или папка из переменной `HEALTHBRIDGE_HOME`): `healthbridge.db`, `tls\`
+(сертификат; ключ зашифрован, пароль к нему защищён DPAPI), `config.json` (необязательный), `logs\`.
+В репозиторий ничего из этого не попадает. Не `%LOCALAPPDATA%`: Claude Desktop из Store перенаправляет
+свою запись туда в скрытую папку пакета, и приёмник с MCP-сервером видели бы разные копии.
+
+`config.json` (все поля необязательны):
+```json
+{"port": 8765, "max_records": 500, "max_points": 20000,
+ "mcp": {"max_items": 200, "allowed_types": null, "denied_types": ["weight"]}}
+```
+`mcp.allowed_types` / `mcp.denied_types` — какие типы данных MCP-сервер вправе отдавать Claude (ТЗ S-3).
+
+## MCP-инструменты (ТЗ P-9)
+`list_data_types`, `get_records`, `get_workouts`, `get_workout`, `get_series`, `get_daily_summary`,
+`get_period_summary`, `sync_status`. Ответы — компактный JSON, единицы в именах полей, не больше 200 элементов,
+длинные ряды прореживаются.
+
+## Имитатор телефона
+Данные выдуманные. Удобно запускать с отдельной папкой данных, чтобы не смешивать с настоящими:
+
+```powershell
+$env:HEALTHBRIDGE_HOME = "$env:USERPROFILE\HealthBridge-demo"
+uv run healthbridge receiver            # в отдельном окне
+$uri = (uv run healthbridge pair --json | ConvertFrom-Json).uri
+uv run python tools/fake_phone.py --pair-uri $uri --repeat 2 --new-batch-id
+```
+Второй и третий ответы показывают `accepted=0` или тот же результат — дублей нет.

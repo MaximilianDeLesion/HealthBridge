@@ -22,7 +22,9 @@ Android-приложение читает данные Samsung Health (Health Co
   - Gradle: `build/` всех модулей выносится в `%LOCALAPPDATA%\HealthBridge-build\` (настроено в корневом
     `android/build.gradle.kts`); кэш проекта `--project-cache-dir "$env:LOCALAPPDATA\HealthBridge-build\gradle-cache"`.
   - Python: окружение uv вне Диска: `$env:UV_PROJECT_ENVIRONMENT = "$env:LOCALAPPDATA\HealthBridge\venv"` перед `uv sync`/`uv run`.
-  - Данные приёмника и БД — в `%LOCALAPPDATA%\HealthBridge\` (не в репозитории).
+  - Данные приёмника и БД — в `%USERPROFILE%\HealthBridge\` (не в репозитории). Не в `%LOCALAPPDATA%`: Claude Desktop
+    из Store (MSIX) перенаправляет туда свою запись в скрытую папку пакета, и копии разъезжаются.
+    Демо- и тестовые данные — только в отдельной папке через `HEALTHBRIDGE_HOME`.
 - Файлы меняет только одна сессия Claude на этом ПК. Не запускать две пишущие сессии одновременно над одними файлами.
 
 ## Безопасность и приватность (ТЗ, раздел 8)

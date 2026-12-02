@@ -1,8 +1,8 @@
 # Прогресс HealthBridge
-Обновлено: 02.12.2026, сессия S0 «каркас» (обновил: Claude)
+Обновлено: 02.12.2026, сессия S2 «ПК-часть» (обновил: Claude)
 
 ## Сейчас
-S0 завершён. Следующие: S1 (android/) и S2 (pc/) — независимы.
+S0 и S2 завершены, S1 ждёт отчёт каталога с телефона. Следующий после S1 — S3 (чтение и отправка).
 Репозиторий: https://github.com/MaximilianDeLesion/HealthBridge (публичный, ветка main).
 
 ## Сделано
@@ -12,9 +12,17 @@ S0 завершён. Следующие: S1 (android/) и S2 (pc/) — неза�
   годность для Data SDK ≥ 6.30.2; «Скопировать отчёт каталога» без значений) + workflow android.yml.
   CI зелёный, APK-артефакт: https://github.com/MaximilianDeLesion/HealthBridge/actions/runs/46819985243
   (тесты отчёта: `testDebugUnitTest` в CI; на телефоне НЕ проверено)
+- [x] 02.12  S2: pc/ — пакет healthbridge: SQLite (records/series/workouts/sync_log/devices), HTTPS-приёмник по
+  PROTOCOL.md, `pair`/`devices`/`revoke [--purge]`/`install-claude`, MCP-сервер (SDK mcp 2.3, 8 инструментов P-9,
+  только чтение, лимит 200), имитатор `pc/tools/fake_phone.py`, CI `.github/workflows/pc.yml`.
+  Проверено на ПК: `uv run pytest -q` (63 passed); `fake_phone.py --repeat 2 --new-batch-id` → повтор пакета даёт
+  тот же ответ, те же записи под новым batch_id — duplicates=66, в БД 66 записей; `claude mcp list` → ✔ Connected;
+  `sync_status`/`get_records` вызваны MCP-клиентом по stdio (`claude -p` здесь не залогинен).
+  `install-claude` прописал сервер в Claude Desktop, копия `claude_desktop_config.json.bak-20261202-163056`.
 
 ## Дальше (по порядку)
-1. S2: ПК-часть по docs/PLAN.md (раздел S2) и docs/PROTOCOL.md — её Claude может проверить сам целиком.
+1. Пользователь: перезапустить Claude Desktop, спросить «какие данные есть в healthbridge?» — увидеть демо-данные.
+   Убрать демо: `uv run healthbridge revoke b5688501-3430-43de-b3e4-f591928dc0f1 --purge` (в pc/).
 2. S1 (ждёт пользователя): поставить APK на Fold 8 по README «Этап 0», прислать отчёт каталога →
    записать решение: нужен ли SDK и импорт архива, приоритетные категории.
 
@@ -24,6 +32,11 @@ S0 завершён. Следующие: S1 (android/) и S2 (pc/) — неза�
   собирать из пути с кириллицей («Мой диск») — для локальной сборки нужен ASCII-путь (subst) или android.overridePathCheck.
 - S1: проверка самого Samsung Health Data SDK требует AAR с сайта Samsung (условия лицензии) — решаем по отчёту. У кого: пользователь.
 
+- S2: брандмауэр Windows для приёмника (порт 8765, частная сеть) — проверить в S3 с настоящим телефоном.
+- S2: Claude Desktop и сессии Claude Code — MSIX: их запись в %APPDATA%/%LOCALAPPDATA% уходит в папку пакета
+  (`...\Packages\Claude_*\LocalCache`). Поэтому данные в `%USERPROFILE%\HealthBridge`. venv, созданный из Claude,
+  лежит в папке пакета; приёмник из обычного терминала требует своего `uv sync` (тот же путь).
+
 ## Нельзя забыть
 - Папка на Google Диске: build/ и .venv — вне её (см. CLAUDE.md).
 - Никаких данных здоровья, ключей, сертификатов в git.
@@ -32,3 +45,4 @@ S0 завершён. Следующие: S1 (android/) и S2 (pc/) — неза�
 ## Журнал
 - 02.12  S0: каркас репозитория, протокол v1, план этапов.
 - 02.12  S1: каталог данных Android, APK в CI (AGP 9.5.3, Gradle 9.9.3, compileSdk 37.2, HC connect-client 1.1.0).
+- 02.12  S2: ПК-часть: приёмник, хранилище, MCP, имитатор, CI pc/; данные в %USERPROFILE%\HealthBridge.

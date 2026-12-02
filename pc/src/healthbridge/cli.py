@@ -1,0 +1,174 @@
+"""Command line: healthbridge receiver | mcp | pair | devices | revoke | install-claude."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from urllib.parse import quote
+
+from healthbridge import __version__, auth, netutil, tls
+from healthbridge.config import ensure_home, load_settings
+from healthbridge.db import connect_rw
+
+
+def _utf8_stdout() -> None:
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+
+def cmd_receiver(args) -> int:
+    from healthbridge import receiver
+
+    return receiver.run(load_settings(), args.host, args.port)
+
+
+def cmd_mcp(args) -> int:
+    from healthbridge import mcp_server
+
+    return mcp_server.main()
+
+
+def pair_uri(host: str, port: int, fp: str, key: str, name: str) -> str:
+    return f"healthbridge://pair?h={host}&p={port}&fp={fp}&k={key}&n={quote(name, safe='')}"
+
+
+def cmd_pair(args) -> int:
+    import segno
+
+    settings = load_settings()
+    ensure_home(settings.home)
+    fp = tls.ensure(settings.tls_dir, settings.name, netutil.lan_ipv4s())
+    host = args.host or netutil.primary_lan_ip() or "127.0.0.1"
+    port = args.port or settings.port
+    conn = connect_rw(settings.db_path)
+    key = auth.new_pair_key(conn)
+    uri = pair_uri(host, port, fp, key, settings.name)
+    if args.json:
+        print(json.dumps({"uri": uri, "host": host, "port": port, "fp": fp, "pair_key": key}))
+        return 0
+    if not args.no_qr:
+        segno.make(uri, error="m").terminal(compact=True)
+    print(f"Адрес:     {host}:{port}")
+    print(f"Ключ:      {key}   (действует 5 минут, один раз)")
+    print(f"Отпечаток: {' '.join(fp[i:i + 4] for i in range(0, 64, 4))}")
+    print("Сверьте отпечаток с тем, что показывает телефон. Приёмник (healthbridge receiver) должен быть запущен.")
+    if args.no_wait:
+        return 0
+    print("Жду сопряжения... (Ctrl+C — выйти)")
+    deadline = time.time() + 5 * 60
+    try:
+        while time.time() < deadline:
+            device_id = auth.pair_key_used(conn, key)
+            if device_id:
+                row = conn.execute("SELECT name FROM devices WHERE device_id=?", (device_id,)).fetchone()
+                print(f"Сопряжено: {row['name'] if row else '?'} ({device_id})")
+                return 0
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return 130
+    print("Ключ истёк. Запустите healthbridge pair ещё раз.")
+    return 1
+
+
+def cmd_devices(args) -> int:
+    conn = connect_rw(load_settings().db_path)
+    devices = auth.list_devices(conn)
+    if not devices:
+        print("Сопряжённых устройств нет.")
+    for d in devices:
+        state = f"отозвано {d['revoked_at']}" if d["revoked_at"] else "активно"
+        print(f"{d['device_id']}  {d['name'] or '-'}  сопряжено {d['paired_at']}  "
+              f"последний обмен {d['last_seen_at'] or '-'}  {state}")
+    return 0
+
+
+def cmd_revoke(args) -> int:
+    if not args.device_id and not args.all:
+        print("Укажите device_id (см. healthbridge devices) или --all", file=sys.stderr)
+        return 2
+    conn = connect_rw(load_settings().db_path)
+    n = auth.revoke(conn, None if args.all else args.device_id, purge=args.purge)
+    if n == 0:
+        print("Устройство не найдено.", file=sys.stderr)
+        return 1
+    print(f"Отозвано устройств: {n}" + (" (данные удалены)" if args.purge else ""))
+    return 0
+
+
+def cmd_install_claude(args) -> int:
+    from healthbridge import install_claude as ic
+
+    settings = load_settings()
+    entry = ic.server_entry(settings.home, args.python)
+    paths = [ic.Path(p) for p in args.config] if args.config else ic.candidate_configs()
+    if not paths:
+        print("Не найден путь к конфигурации Claude Desktop; укажите --config.", file=sys.stderr)
+        return 1
+    print(ic.WARNING_RU)
+    print("Будет добавлен сервер:")
+    print(json.dumps({ic.SERVER_KEY: entry}, ensure_ascii=False, indent=2))
+    print("В файлы:\n  " + "\n  ".join(str(p) for p in paths))
+    if args.dry_run:
+        for p in paths:
+            ic.install(p, entry, dry_run=True)
+        print("--dry-run: ничего не изменено.")
+        return 0
+    if not args.yes:
+        if input("Продолжить? [y/N] ").strip().lower() not in ("y", "yes", "д", "да"):
+            print("Отменено.")
+            return 1
+    for p in paths:
+        backup, _ = ic.install(p, entry)
+        print(f"Обновлён {p}" + (f"; резервная копия: {backup}" if backup else " (создан)"))
+    print("Перезапустите Claude Desktop (полностью, через значок в трее), чтобы он увидел сервер healthbridge.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="healthbridge", description="HealthBridge: приёмник данных телефона и MCP-сервер")
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("receiver", help="запустить HTTPS-приёмник")
+    r.add_argument("--host", help="адрес для прослушивания (по умолчанию из config.json, 0.0.0.0)")
+    r.add_argument("--port", type=int)
+    r.set_defaults(fn=cmd_receiver)
+
+    m = sub.add_parser("mcp", help="MCP-сервер по stdio (запускает Claude Desktop)")
+    m.set_defaults(fn=cmd_mcp)
+
+    pa = sub.add_parser("pair", help="показать QR-код и одноразовый ключ сопряжения")
+    pa.add_argument("--host", help="адрес ПК для телефона (по умолчанию — LAN-адрес)")
+    pa.add_argument("--port", type=int)
+    pa.add_argument("--no-wait", action="store_true", help="не ждать сопряжения")
+    pa.add_argument("--no-qr", action="store_true", help="не рисовать QR-код")
+    pa.add_argument("--json", action="store_true", help="вывести данные сопряжения JSON-строкой (для имитатора)")
+    pa.set_defaults(fn=cmd_pair)
+
+    d = sub.add_parser("devices", help="список сопряжённых устройств")
+    d.set_defaults(fn=cmd_devices)
+
+    rv = sub.add_parser("revoke", help="отозвать устройство")
+    rv.add_argument("device_id", nargs="?")
+    rv.add_argument("--all", action="store_true", help="отозвать все устройства")
+    rv.add_argument("--purge", action="store_true", help="удалить и данные, присланные устройством")
+    rv.set_defaults(fn=cmd_revoke)
+
+    ic = sub.add_parser("install-claude", help="прописать MCP-сервер в конфигурацию Claude Desktop")
+    ic.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждение")
+    ic.add_argument("--dry-run", action="store_true", help="показать изменения, ничего не менять")
+    ic.add_argument("--config", action="append", help="путь к claude_desktop_config.json (можно несколько)")
+    ic.add_argument("--python", help="интерпретатор для запуска сервера (по умолчанию текущий)")
+    ic.set_defaults(fn=cmd_install_claude)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    _utf8_stdout()
+    args = build_parser().parse_args(argv)
+    return int(args.fn(args) or 0)

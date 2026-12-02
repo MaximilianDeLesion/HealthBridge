@@ -1,0 +1,40 @@
+name: pc tests
+
+on:
+  push:
+    paths:
+      - "pc/**"
+      - ".github/workflows/pc.yml"
+  pull_request:
+    paths:
+      - "pc/**"
+      - ".github/workflows/pc.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: pytest (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.11", "3.13"]
+    defaults:
+      run:
+        working-directory: pc
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pc/uv.lock
+      - name: Sync
+        run: uv sync --locked
+      - name: Tests
+        run: uv run pytest -q

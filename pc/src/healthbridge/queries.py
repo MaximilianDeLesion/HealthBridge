@@ -1,0 +1,389 @@
+"""Read-only queries behind the MCP tools (TZ P-9..P-11).
+
+Answers are compact dicts with units in field names; every list is capped (P-11).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import socket
+import sqlite3
+from datetime import date, timedelta
+
+from healthbridge.config import Settings
+from healthbridge.timeutil import (
+    TimeError, day_bounds_ms, ms_to_iso, now_ms, parse_bound, parse_date,
+)
+
+DAY_MS = 86_400_000
+
+
+class QueryError(ValueError):
+    pass
+
+
+def _r(v, nd: int = 1):
+    if v is None:
+        return None
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return None
+        v = round(v, nd)
+        return int(v) if v.is_integer() else v
+    return v
+
+
+def _compact(d: dict) -> dict:
+    return {k: _r(v) for k, v in d.items() if v is not None}
+
+
+def _local_key(col: str, group_by: str) -> str:
+    day = f"date({col}/1000, 'unixepoch', 'localtime')"
+    if group_by == "day":
+        return day
+    if group_by == "week":  # Monday of the ISO week
+        return f"date({col}/1000, 'unixepoch', 'localtime', 'weekday 0', '-6 days')"
+    if group_by == "month":
+        return f"strftime('%Y-%m', {col}/1000, 'unixepoch', 'localtime')"
+    raise QueryError("group_by must be 'week' or 'month'")
+
+
+class Queries:
+    def __init__(self, conn: sqlite3.Connection, settings: Settings):
+        self.conn = conn
+        self.settings = settings
+        self.max_items = int(settings.mcp.get("max_items") or 200)
+
+    # --- helpers ----------------------------------------------------------------------------------
+    def allowed(self, t: str) -> bool:
+        allow = self.settings.mcp.get("allowed_types")
+        deny = self.settings.mcp.get("denied_types") or []
+        return (allow is None or t in allow) and t not in deny
+
+    def _limit(self, limit) -> int:
+        if limit is None:
+            return self.max_items
+        try:
+            n = int(limit)
+        except (TypeError, ValueError):
+            raise QueryError("limit must be an integer") from None
+        return max(1, min(n, self.max_items))
+
+    def _range(self, frm, to, default_days: int | None = None, anchor_ms: int | None = None):
+        try:
+            lo = parse_bound(frm)
+            hi = parse_bound(to, end=True)
+        except TimeError as exc:
+            raise QueryError(str(exc)) from None
+        if default_days is not None:
+            if hi is None:
+                hi = anchor_ms + 1 if (anchor_ms is not None and lo is None) else now_ms()
+            if lo is None:
+                lo = hi - default_days * DAY_MS
+        if lo is not None and hi is not None and hi < lo:
+            raise QueryError("'to' is before 'from'")
+        return lo, hi
+
+    def _check_type(self, t) -> str:
+        if not isinstance(t, str) or not t:
+            raise QueryError("type is required; see list_data_types")
+        if not self.allowed(t):
+            raise QueryError(f"type '{t}' is not allowed by the PC settings (mcp.allowed_types/denied_types)")
+        return t
+
+    # --- tools ------------------------------------------------------------------------------------
+    def list_data_types(self) -> dict:
+        out = []
+        for r in self.conn.execute(
+            "SELECT type, COUNT(*) n, MIN(start_ms) lo, MAX(COALESCE(end_ms, start_ms)) hi,"
+            " GROUP_CONCAT(DISTINCT source) src FROM records GROUP BY type ORDER BY type"
+        ):
+            if self.allowed(r["type"]):
+                out.append({"type": r["type"], "kind": "records", "count": r["n"], "from": ms_to_iso(r["lo"]),
+                            "to": ms_to_iso(r["hi"]), "sources": sorted(r["src"].split(","))})
+        for r in self.conn.execute(
+            "SELECT type, COUNT(*) n, MIN(t_ms) lo, MAX(t_ms) hi, MAX(unit) unit,"
+            " GROUP_CONCAT(DISTINCT source) src FROM series GROUP BY type ORDER BY type"
+        ):
+            if self.allowed(r["type"]):
+                out.append(_compact({"type": r["type"], "kind": "series", "count": r["n"],
+                                     "from": ms_to_iso(r["lo"]), "to": ms_to_iso(r["hi"]), "unit": r["unit"],
+                                     "sources": sorted(r["src"].split(","))}))
+        return {"types": out[: self.max_items], "truncated": len(out) > self.max_items}
+
+    def get_records(self, type, frm=None, to=None, limit=None) -> dict:
+        t = self._check_type(type)
+        lo, hi = self._range(frm, to)
+        n = self._limit(limit)
+        sql = 'SELECT id, source, start, "end", values_json, device FROM records WHERE type=?'
+        args: list = [t]
+        if lo is not None:
+            sql += " AND start_ms >= ?"
+            args.append(lo)
+        if hi is not None:
+            sql += " AND start_ms < ?"
+            args.append(hi)
+        rows = self.conn.execute(sql + " ORDER BY start_ms DESC LIMIT ?", args + [n + 1]).fetchall()
+        truncated = len(rows) > n
+        rows = list(reversed(rows[:n]))
+        out = []
+        for r in rows:
+            rec = {"id": r["id"], "start": r["start"]}
+            if r["end"]:
+                rec["end"] = r["end"]
+            for k, v in json.loads(r["values_json"]).items():
+                if isinstance(v, list):
+                    rec[f"{k}_count"] = len(v)
+                elif k not in rec:
+                    rec[k] = _r(v) if isinstance(v, float) else v
+            rec["source"] = r["source"]
+            if r["device"]:
+                rec["device"] = r["device"]
+            out.append(rec)
+        res = {"type": t, "count": len(out), "truncated": truncated, "records": out}
+        if truncated:
+            res["note"] = f"only the latest {n} records; narrow from/to to see others"
+        return res
+
+    def get_workouts(self, frm=None, to=None, sport=None, limit=None) -> dict:
+        if not self.allowed("exercise_session"):
+            raise QueryError("workouts (exercise_session) are not allowed by the PC settings")
+        lo, hi = self._range(frm, to)
+        n = self._limit(limit)
+        sql = ('SELECT r.id, r.start, r."end", r.device, w.* FROM workouts w JOIN records r ON r.id = w.record_id'
+               " WHERE 1=1")
+        args: list = []
+        if lo is not None:
+            sql += " AND w.start_ms >= ?"
+            args.append(lo)
+        if hi is not None:
+            sql += " AND w.start_ms < ?"
+            args.append(hi)
+        if sport:
+            sql += " AND w.sport LIKE ?"
+            args.append(f"%{sport}%")
+        rows = self.conn.execute(sql + " ORDER BY w.start_ms DESC LIMIT ?", args + [n + 1]).fetchall()
+        truncated = len(rows) > n
+        out = []
+        for r in reversed(rows[:n]):
+            out.append(_compact({
+                "id": r["id"], "sport": r["sport"], "start": r["start"], "end": r["end"],
+                "duration_s": r["duration_s"], "distance_m": r["distance_m"], "avg_hr_bpm": r["avg_hr_bpm"],
+                "max_hr_bpm": r["max_hr_bpm"], "energy_kcal": r["energy_kcal"],
+                "pace_s_per_100m": r["pace_s_per_100m"],
+                "laps_count": len(json.loads(r["laps_json"])) if r["laps_json"] else None,
+                "segments_count": len(json.loads(r["segments_json"])) if r["segments_json"] else None,
+                "device": r["device"],
+            }))
+        return {"count": len(out), "truncated": truncated, "workouts": out}
+
+    def get_workout(self, id) -> dict:
+        if not self.allowed("exercise_session"):
+            raise QueryError("workouts (exercise_session) are not allowed by the PC settings")
+        sql = ('SELECT r.*, w.sport, w.duration_s, w.distance_m, w.avg_hr_bpm, w.max_hr_bpm, w.energy_kcal,'
+               " w.pace_s_per_100m, w.laps_json, w.segments_json FROM records r JOIN workouts w ON w.record_id = r.id")
+        sid = str(id).strip()
+        if sid.isdigit():
+            row = self.conn.execute(sql + " WHERE r.id = ?", (int(sid),)).fetchone()
+        else:
+            row = self.conn.execute(sql + " WHERE r.rec_id = ? ORDER BY r.id LIMIT 1", (sid,)).fetchone()
+        if row is None:
+            raise QueryError(f"workout {id!r} not found; ids come from get_workouts")
+        values = json.loads(row["values_json"])
+        values.pop("laps", None)
+        values.pop("segments", None)
+        res = _compact({
+            "id": row["id"], "source": row["source"], "source_id": row["rec_id"], "sport": row["sport"],
+            "start": row["start"], "end": row["end"], "duration_s": row["duration_s"],
+            "distance_m": row["distance_m"], "avg_hr_bpm": row["avg_hr_bpm"], "max_hr_bpm": row["max_hr_bpm"],
+            "energy_kcal": row["energy_kcal"], "pace_s_per_100m": row["pace_s_per_100m"],
+            "device": row["device"], "origin_app": row["origin_app"],
+        })
+        res["values"] = values
+        for key in ("laps", "segments"):
+            raw = row[f"{key}_json"]
+            items = json.loads(raw) if raw else []
+            res[key] = items[: self.max_items]
+            if len(items) > self.max_items:
+                res[f"{key}_truncated"] = True
+        if self.allowed("heart_rate") and row["end_ms"]:
+            hr = self.conn.execute(
+                "SELECT COUNT(value) n, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
+                " WHERE type='heart_rate' AND t_ms >= ? AND t_ms <= ? AND value IS NOT NULL",
+                (row["start_ms"], row["end_ms"]),
+            ).fetchone()
+            if hr["n"]:
+                res["heart_rate_series"] = _compact({"points": hr["n"], "avg_bpm": hr["a"], "min_bpm": hr["mn"],
+                                                     "max_bpm": hr["mx"]})
+        return res
+
+    def get_series(self, type, frm=None, to=None, step_sec=None) -> dict:
+        t = self._check_type(type)
+        last = self.conn.execute("SELECT MAX(t_ms) m FROM series WHERE type=?", (t,)).fetchone()["m"]
+        if last is None:
+            known = [r["type"] for r in self.conn.execute("SELECT DISTINCT type FROM series")]
+            raise QueryError(f"no series of type '{t}'; series types: {known}")
+        lo, hi = self._range(frm, to, default_days=1, anchor_ms=last)
+        span = max(hi - lo, 1000)
+        try:
+            requested = int(step_sec) if step_sec is not None else 0
+        except (TypeError, ValueError):
+            raise QueryError("step_sec must be an integer") from None
+        min_step = math.ceil(span / 1000 / self.max_items)
+        step = max(requested, min_step, 1)
+        step_ms = step * 1000
+        rows = self.conn.execute(
+            "SELECT (t_ms / ?) b, MIN(t_ms) t0, AVG(value) a, MIN(value) mn, MAX(value) mx, COUNT(value) n,"
+            " MAX(unit) unit FROM series WHERE type=? AND t_ms >= ? AND t_ms < ? AND value IS NOT NULL"
+            " GROUP BY b ORDER BY b LIMIT ?",
+            (step_ms, t, lo, hi, self.max_items + 1),
+        ).fetchall()
+        unit = next((r["unit"] for r in rows if r["unit"]), None)
+        points = [[ms_to_iso(r["b"] * step_ms if step > 1 else r["t0"]), _r(r["a"]), _r(r["mn"]), _r(r["mx"]), r["n"]]
+                  for r in rows[: self.max_items]]
+        res = {"type": t, "unit": unit, "from": ms_to_iso(lo), "to": ms_to_iso(hi), "step_sec": step,
+               "columns": ["t", "avg", "min", "max", "n"], "count": len(points), "points": points}
+        if requested and step > requested:
+            res["note"] = f"step raised from {requested} to {step} s to keep at most {self.max_items} points"
+        return res
+
+    # --- summaries --------------------------------------------------------------------------------
+    def _aggregate(self, lo: int, hi: int, group_by: str) -> dict[str, dict]:
+        """Per-period metrics keyed by local day/week-monday/month."""
+        out: dict[str, dict] = {}
+
+        def put(key, field, value):
+            if key is not None and value is not None:
+                out.setdefault(key, {})[field] = value
+
+        def q(sql, args):
+            return self.conn.execute(sql, args).fetchall()
+
+        ks = _local_key("start_ms", group_by)
+        ke = _local_key("end_ms", group_by)
+        if self.allowed("steps"):
+            for r in q(f"SELECT {ks} k, SUM(json_extract(values_json, '$.count')) s,"
+                       f" COUNT(DISTINCT {_local_key('start_ms', 'day')}) d FROM records"
+                       " WHERE type='steps' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "steps", r["s"])
+                if group_by != "day" and r["s"] is not None and r["d"]:
+                    put(r["k"], "steps_daily_avg", r["s"] / r["d"])
+        if self.allowed("distance"):
+            for r in q(f"SELECT {ks} k, SUM(json_extract(values_json, '$.distance_m')) s FROM records"
+                       " WHERE type='distance' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "distance_m", r["s"])
+        if self.allowed("active_calories_burned"):
+            for r in q(f"SELECT {ks} k, SUM(json_extract(values_json, '$.energy_kcal')) s FROM records"
+                       " WHERE type='active_calories_burned' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "active_energy_kcal", r["s"])
+        if self.allowed("sleep_session"):
+            # a night belongs to the day it ends
+            for r in q(f"SELECT {ke} k, SUM(end_ms - start_ms) / 1000.0 s,"
+                       f" COUNT(DISTINCT {_local_key('end_ms', 'day')}) d FROM records"
+                       " WHERE type='sleep_session' AND end_ms >= ? AND end_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "sleep_s" if group_by == "day" else "sleep_avg_s",
+                    r["s"] if group_by == "day" else (r["s"] / r["d"] if r["d"] else None))
+        if self.allowed("resting_heart_rate"):
+            for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.bpm')) a FROM records"
+                       " WHERE type='resting_heart_rate' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "resting_hr_bpm" if group_by == "day" else "resting_hr_avg_bpm", r["a"])
+        if self.allowed("weight"):
+            for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.weight_kg')) a FROM records"
+                       " WHERE type='weight' AND start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "weight_kg" if group_by == "day" else "weight_avg_kg", r["a"])
+        if self.allowed("heart_rate"):
+            kt = _local_key("t_ms", group_by)
+            for r in q(f"SELECT {kt} k, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
+                       " WHERE type='heart_rate' AND t_ms >= ? AND t_ms < ? AND value IS NOT NULL GROUP BY k",
+                       (lo, hi)):
+                put(r["k"], "hr_avg_bpm", r["a"])
+                put(r["k"], "hr_min_bpm", r["mn"])
+                put(r["k"], "hr_max_bpm", r["mx"])
+        if self.allowed("exercise_session"):
+            for r in q(f"SELECT {ks} k, COUNT(*) n, SUM(duration_s) d, SUM(distance_m) m, SUM(energy_kcal) e"
+                       " FROM workouts WHERE start_ms >= ? AND start_ms < ? GROUP BY k", (lo, hi)):
+                put(r["k"], "workouts", r["n"])
+                put(r["k"], "workout_duration_s", r["d"])
+                put(r["k"], "workout_distance_m", r["m"])
+                put(r["k"], "workout_energy_kcal", r["e"])
+        return {k: _compact(v) for k, v in out.items()}
+
+    def get_daily_summary(self, date_str=None) -> dict:
+        try:
+            d = parse_date(date_str) if date_str else date.today()
+        except TimeError as exc:
+            raise QueryError(str(exc)) from None
+        lo, hi = day_bounds_ms(d)
+        agg = self._aggregate(lo, hi, "day").get(d.isoformat(), {})
+        res: dict = {"date": d.isoformat(), **agg}
+        if self.allowed("exercise_session"):
+            res["workout_list"] = self.get_workouts(d.isoformat(), d.isoformat())["workouts"]
+        other = {}
+        for r in self.conn.execute("SELECT type, COUNT(*) n FROM records WHERE start_ms >= ? AND start_ms < ?"
+                                   " GROUP BY type", (lo, hi)):
+            if self.allowed(r["type"]):
+                other[r["type"]] = r["n"]
+        res["record_counts"] = other
+        if not agg and not other:
+            res["note"] = "no data for this day"
+        return res
+
+    def get_period_summary(self, frm=None, to=None, group_by="week") -> dict:
+        group_by = (group_by or "week").lower()
+        if group_by not in ("week", "month"):
+            raise QueryError("group_by must be 'week' or 'month'")
+        try:
+            d_to = parse_date(to) if to else date.today()
+            d_from = parse_date(frm) if frm else d_to - timedelta(days=27 if group_by == "week" else 89)
+        except TimeError as exc:
+            raise QueryError(str(exc)) from None
+        if d_to < d_from:
+            raise QueryError("'to' is before 'from'")
+        lo = day_bounds_ms(d_from)[0]
+        hi = day_bounds_ms(d_to)[1]
+        agg = self._aggregate(lo, hi, group_by)
+        periods = [{"period": k, **v} for k, v in sorted(agg.items())]
+        return {"from": d_from.isoformat(), "to": d_to.isoformat(), "group_by": group_by,
+                "count": len(periods[: self.max_items]), "truncated": len(periods) > self.max_items,
+                "periods": periods[: self.max_items]}
+
+    def sync_status(self) -> dict:
+        counts: dict[str, int] = {}
+        for r in self.conn.execute("SELECT type, COUNT(*) n FROM records GROUP BY type"):
+            if self.allowed(r["type"]):
+                counts[r["type"]] = r["n"]
+        for r in self.conn.execute("SELECT type, COUNT(*) n FROM series GROUP BY type"):
+            if self.allowed(r["type"]):
+                counts[r["type"]] = counts.get(r["type"], 0) + r["n"]
+        last = self.conn.execute("SELECT MAX(received_ms) m, COUNT(*) n FROM batches").fetchone()
+        devices = [_compact({"name": r["name"], "last_seen_at": r["last_seen_at"],
+                             "revoked": True if r["revoked_at"] else None})
+                   for r in self.conn.execute("SELECT name, last_seen_at, revoked_at FROM devices")]
+        problems = [dict(r) for r in self.conn.execute(
+            "SELECT at, step, code FROM sync_log WHERE level IN ('warn','error') AND at_ms >= ?"
+            " ORDER BY id DESC LIMIT 5", (now_ms() - DAY_MS,))]
+        return {
+            "receiver": receiver_status(self.settings),
+            "last_sync_at": ms_to_iso(last["m"]),
+            "batches_total": last["n"],
+            "counts": counts,
+            "devices": devices,
+            "problems_24h": problems,
+        }
+
+
+def receiver_status(settings: Settings) -> str:
+    try:
+        state = json.loads((settings.home / "receiver_state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    host = state.get("host") or "127.0.0.1"
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    port = int(state.get("port") or settings.port)
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            return "running"
+    except OSError:
+        return "not_running"
