@@ -56,6 +56,19 @@ def test_candidate_configs_msix(tmp_path, monkeypatch):
     assert ic.candidate_configs() == [roaming / "Claude" / ic.CONFIG_NAME]
 
 
+def test_candidate_configs_claude_data_first(tmp_path, monkeypatch):
+    roaming = tmp_path / "Roaming"
+    local = tmp_path / "Local"
+    legacy = roaming / "Claude" / ic.CONFIG_NAME
+    current = local / "Claude-Data" / "claude_abc" / ic.CONFIG_NAME
+    for p in (legacy, current):
+        p.parent.mkdir(parents=True)
+        p.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    assert ic.candidate_configs() == [current, legacy]
+
+
 def test_logical_path_maps_msix_redirect():
     p = r"C:\Users\u\AppData\Local\Packages\Claude_abc\LocalCache\Local\HealthBridge\venv\Scripts\python.exe"
     assert ic.logical_path(p) == r"C:\Users\u\AppData\Local\HealthBridge\venv\Scripts\python.exe"

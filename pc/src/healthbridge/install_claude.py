@@ -20,12 +20,20 @@ WARNING_RU = (
 
 
 def candidate_configs() -> list[Path]:
-    """Existing Claude Desktop configs: classic install and the MSIX (Store) package path."""
+    """Existing Claude Desktop configs, the one the current app reads first.
+
+    Current Store (MSIX) builds read %LOCALAPPDATA%\\Claude-Data\\claude_<id>\\claude_desktop_config.json
+    (the path is in Claude's main.log as "Claude-Data"); older builds read %APPDATA%\\Claude or the
+    package's LocalCache\\Roaming\\Claude. Every existing one is updated, so whichever the app reads has us.
+    """
     found: list[Path] = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        for p in sorted((Path(local) / "Claude-Data").glob("claude_*")):
+            found.append(p / CONFIG_NAME)
     appdata = os.environ.get("APPDATA")
     if appdata:
         found.append(Path(appdata) / "Claude" / CONFIG_NAME)
-    local = os.environ.get("LOCALAPPDATA")
     if local:
         pkgs = Path(local) / "Packages"
         if pkgs.is_dir():
