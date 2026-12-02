@@ -111,11 +111,18 @@ def test_hc_copies_of_samsung_hidden_when_sdk_present(both):
     assert both.get_daily_summary(today)["steps"] == sdk_steps
 
 
+def _local(day: str, hh: int) -> str:
+    """Local time of the PC (days are counted in the PC time zone; CI runs in UTC)."""
+    from datetime import datetime, time
+    tz = datetime.now().astimezone().tzinfo
+    return datetime.combine(date.fromisoformat(day), time(hh), tzinfo=tz).isoformat()
+
+
 def test_other_apps_via_hc_stay(conn, settings):
-    sdk_steps = rec(rid="daily:2026-12-01", source="samsung_sdk", start="2026-12-01T00:00:00+03:00",
-                    end="2026-12-02T00:00:00+03:00", values={"count": 9000},
+    sdk_steps = rec(rid="daily:2026-12-01", source="samsung_sdk", start=_local("2026-12-01", 0),
+                    end=_local("2026-12-02", 0), values={"count": 9000},
                     origin_app="com.sec.android.app.shealth")
-    other = rec(rid="x1", start="2026-11-30T10:00:00+03:00", end="2026-11-30T11:00:00+03:00",
+    other = rec(rid="x1", start=_local("2026-11-30", 10), end=_local("2026-11-30", 11),
                 values={"count": 700}, origin_app="com.example.tracker")
     samsung_copy = rec(rid="x2", values={"count": 9000}, origin_app="com.sec.android.app.shealth")
     ingest_batch(conn, batch([sdk_steps, other, samsung_copy]), "d")
