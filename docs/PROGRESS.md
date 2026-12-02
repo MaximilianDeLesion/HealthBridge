@@ -1,5 +1,5 @@
 # Прогресс HealthBridge
-Обновлено: 02.12.2026, сессия «проба SDK» (обновил: Claude)
+Обновлено: 02.12.2026, сессия «проба SDK» + «SDK для всех» (обновил: Claude)
 
 ## Сейчас
 S0, S1, S2 и проба Samsung Health Data SDK завершены. Следующий этап — S3 с SDK как основным источником (см. PLAN.md).
@@ -15,6 +15,10 @@ S0, S1, S2 и проба Samsung Health Data SDK завершены. Следу�
   Проверено пользователем на Fold 8: APK с SDK ставится, в режиме «Developer Mode for Data Read» SDK подключается,
   все разрешения на чтение выданы, отчёт SDK и новый отчёт каталога получены (хранятся у пользователя).
   На ПК: `.\gradlew.bat testDebugUnitTest assembleDebug` из `H:\android` — с SDK и с `-PnoSamsungSdk`, оба зелёные.
+- [x] 02.12  SDK для всех (f80b58b, 8653abe): `docs/SDK_SETUP.md` (вычитан пользователем), скрипт `android/tools/build-with-sdk.ps1`, в карточке —
+  ссылка на инструкцию и подсказки по кодам ошибок. Шаги режима разработчика в инструкции — по решению пользователя,
+  хотя Samsung просит не давать их пользователям приложения (это сказано в инструкции). На ПК: чистый клон в путь
+  с кириллицей, скрипт с `-Sdk <zip>` и `-NoSdk` собирает APK. Не проверено: `-Install` на телефон, macOS/Linux.
 
 ## Итоги пробы SDK (SDK 1.1.0, Samsung Health 7.1.4; сравнение с каталогом Health Connect)
 - **Отрезки плавания есть — только в SDK.** У тренировок POOL_SWIMMING есть SwimmingLog: длина бассейна и единицы,
@@ -41,14 +45,11 @@ S0, S1, S2 и проба Samsung Health Data SDK завершены. Следу�
 ## Открытые вопросы
 - Название (пока HealthBridge). У кого: пользователь.
 - Почему у части заплывов нет отрезков (старые часы/синхронизация?) и как получить серии — S3.
-- Почему Samsung Health почти ничего не передаёт в Health Connect — не блокирует (SDK покрывает).
 - Брандмауэр Windows для приёмника (порт 8765, частная сеть) — проверить в S3 с телефоном.
 - MSIX: запись Claude-процессов в %APPDATA%/%LOCALAPPDATA% уходит в папку пакета; данные — в %USERPROFILE%\HealthBridge.
 
 ## Нельзя забыть
-- Сборка с SDK: Android SDK в `%LOCALAPPDATA%\Android\Sdk` (`ANDROID_HOME`), путь проекта через `subst H:`
-  (AGP не собирает из пути с кириллицей), AAR — в `android/libs/`, build/ — в `%LOCALAPPDATA%\HealthBridge-build`.
-- APK с SDK и из CI подписаны разными отладочными ключами: при смене — удалить приложение.
+- Сборка с SDK: `android/tools/build-with-sdk.ps1` (Android SDK в `%LOCALAPPDATA%\Android\Sdk`, AAR в `android/libs/`).
 - Никаких данных здоровья, ключей, отчётов каталога/SDK, чисел и дат из них в git.
 - «Проверено на телефоне» ставит только пользователь.
 
@@ -56,5 +57,4 @@ S0, S1, S2 и проба Samsung Health Data SDK завершены. Следу�
 - 02.12  S0: каркас репозитория, протокол v1, план этапов.
 - 02.12  S1: каталог данных Android, APK в CI (AGP 9.5.3, Gradle 9.9.3, compileSdk 37.2, HC connect-client 1.1.0).
 - 02.12  S2: ПК-часть: приёмник, хранилище, MCP, имитатор, CI pc/; данные в %USERPROFILE%\HealthBridge.
-- 02.12  S0: MCP виден в Claude Desktop (путь Claude-Data); разобран отчёт каталога → SDK нужен.
-- 02.12  Проба SDK: локальная сборка с AAR, отчёт SDK разобран → SDK основной источник, отрезки плавания есть.
+- 02.12  S0: MCP в Claude Desktop; отчёт каталога → SDK нужен. Проба SDK → SDK основной; инструкция и скрипт сборки с SDK.
