@@ -20,11 +20,18 @@ S0 и S2 завершены, S1 ждёт отчёт каталога с теле
   `sync_status`/`get_records` вызваны MCP-клиентом по stdio (`claude -p` здесь не залогинен).
   `install-claude` прописал сервер в Claude Desktop, копия `claude_desktop_config.json.bak-20261202-163056`.
 
+- [x] 02.12  Найдено: Claude Desktop (Store) читает `%LOCALAPPDATA%\Claude-Data\claude_<id>\claude_desktop_config.json`,
+  а `install-claude` писал в `%APPDATA%\Claude` — сервер не запускался (в main.log только solidcraft).
+  Исправлено (коммит 5eb0d47), сервер прописан в Claude-Data; проверено на ПК: та же команда по stdio
+  отдаёт 8 инструментов и `sync_status`. В самом Claude Desktop — не проверено.
+
 ## Дальше (по порядку)
-1. Пользователь: перезапустить Claude Desktop, спросить «какие данные есть в healthbridge?» — увидеть демо-данные.
-   Убрать демо: `uv run healthbridge revoke b5688501-3430-43de-b3e4-f591928dc0f1 --purge` (в pc/).
-2. S1 (ждёт пользователя): поставить APK на Fold 8 по README «Этап 0», прислать отчёт каталога →
-   записать решение: нужен ли SDK и импорт архива, приоритетные категории.
+1. Пользователь: полностью перезапустить Claude Desktop, в чате спросить «вызови sync_status из healthbridge» —
+   должны прийти счётчики демо-данных (не чтение файлов). Убрать демо:
+   `uv run healthbridge revoke b5688501-3430-43de-b3e4-f591928dc0f1 --purge` (в pc/).
+2. S1: получить отчёт каталога целиком (пришёл только хвост; файл на Диске — Google Doc, не читается локально)
+   → записать решение: нужен ли SDK и импорт архива, приоритетные категории.
+   Предварительно по хвосту: в Health Connect нет VO2max, температуры кожи, почти нет SpO2 — признак, что SDK нужен.
 
 ## Открытые вопросы
 - Название (пока HealthBridge). У кого: пользователь.
