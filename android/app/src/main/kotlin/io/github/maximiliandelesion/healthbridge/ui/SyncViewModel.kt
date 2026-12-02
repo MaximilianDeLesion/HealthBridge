@@ -1,9 +1,10 @@
 package io.github.maximiliandelesion.healthbridge.ui
 
 import android.app.Application
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
-import androidx.health.connect.client.HealthConnectClient
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.maximiliandelesion.healthbridge.sync.PairLink
@@ -13,7 +14,9 @@ import io.github.maximiliandelesion.healthbridge.sync.PcLink
 import io.github.maximiliandelesion.healthbridge.sync.SamsungSdkSource
 import io.github.maximiliandelesion.healthbridge.sync.SyncEngine
 import io.github.maximiliandelesion.healthbridge.sync.SyncProgress
+import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
 import io.github.maximiliandelesion.healthbridge.sync.SyncStore
+import io.github.maximiliandelesion.healthbridge.work.SyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +46,15 @@ data class SyncUiState(
     val progress: SyncProgress? = null,
     val summary: String? = null,
     val message: String? = null,
+    /** Автосинхронизация в фоне (A-10). */
+    val autoEnabled: Boolean = true,
+    val autoStatus: String? = null,
+    /** Пакетов в очереди на телефоне (A-17). */
+    val pending: Int = 0,
+    /** Оптимизация батареи для приложения снята (A-11). */
+    val batteryOk: Boolean = true,
+    /** Android 17+: разрешение на доступ к локальной сети выдано. */
+    val localNetworkOk: Boolean = true,
 )
 
 class SyncViewModel(app: Application) : AndroidViewModel(app) {
@@ -60,6 +72,34 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
     )
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
     private var job: Job? = null
+
+    init {
+        refreshAuto()
+    }
+
+    /** Обновить сведения об автосинхронизации: очередь, итог фоновой попытки, батарея, доступ к сети. */
+    fun refreshAuto() {
+        val app = getApplication<Application>()
+        val pm = app.getSystemService(PowerManager::class.java)
+        val lan = Build.VERSION.SDK_INT < 37 ||
+            app.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+        _state.update {
+            it.copy(
+                paired = store.pc,
+                autoEnabled = store.autoEnabled,
+                autoStatus = store.autoStatus,
+                pending = SyncRunner.outbox(app).size,
+                batteryOk = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: true,
+                localNetworkOk = lan,
+            )
+        }
+    }
+
+    fun setAuto(enabled: Boolean) {
+        store.autoEnabled = enabled
+        SyncScheduler.ensure(getApplication())
+        refreshAuto()
+    }
 
     private val deviceName: String
         get() = runCatching { Settings.Global.getString(getApplication<Application>().contentResolver, "device_name") }
@@ -121,16 +161,48 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         val fp = s.checkedFp ?: throw IllegalStateException("сначала «Проверить ПК»")
         val port = s.port.toIntOrNull() ?: throw IllegalArgumentException("порт")
         if (s.key.length != 8) throw IllegalArgumentException("ключ — 8 символов")
-        val res = PcClient(s.host, port, fp).pair(s.key, store.deviceId, deviceName)
-        val link = PcLink(s.host, port, fp, s.checkedName, res.deviceToken)
+        doPair(s.host, port, fp, s.key, s.checkedName)
+    }
+
+    /**
+     * QR-код с ПК (A-14): в нём адрес, порт, отпечаток и ключ — соединение сразу проверяется по отпечатку
+     * из кода, сверять глазами не нужно. Затем первая синхронизация.
+     */
+    fun onScanned(text: String?) {
+        val link = text?.let(PairLink::parse)
+        if (link?.fp == null || link.key.isNullOrBlank()) {
+            _state.update { it.copy(message = "Это не QR-код сопряжения HealthBridge — откройте на ПК «Сопрячь телефон…» в меню иконки") }
+            return
+        }
+        _state.update { it.copy(host = link.host, port = link.port.toString(), key = link.key, checkedFp = link.fp,
+            checkedName = link.name, fpFromLink = true, message = null) }
+        launchBusy {
+            val hello = PcClient(link.host, link.port, link.fp).hello()
+            doPair(link.host, link.port, link.fp, link.key, hello.name.ifBlank { link.name })
+        }
+    }
+
+    private suspend fun doPair(host: String, port: Int, fp: String, key: String, name: String?) {
+        val res = PcClient(host, port, fp).pair(key, store.deviceId, deviceName)
+        val link = PcLink(host, port, fp, name, res.deviceToken)
         store.pc = link
+        store.lastHost = host
+        store.lastPort = port
         store.resetSyncState()
-        _state.update { it.copy(paired = link, key = "", summary = null, message = "Сопряжено с ${s.checkedName ?: s.host}") }
+        _state.update { it.copy(paired = link, key = "", summary = null, message = "Сопряжено с ${name ?: host}. Первая загрузка…") }
+        // Первая (полная) загрузка — сразу, с экрана; дальше — автоматически в фоне.
+        runSync(dryRun = false, forceReconcile = false)
+        SyncScheduler.ensure(getApplication())
+        refreshAuto()
     }
 
     fun forget() {
+        val app = getApplication<Application>()
         store.pc = null
+        SyncScheduler.cancel(app)
+        SyncRunner.outbox(app).clear()
         _state.update { it.copy(paired = null, checkedFp = null, fpFromLink = false, message = "ПК забыт. Отзовите устройство и на ПК: healthbridge revoke") }
+        refreshAuto()
     }
 
     fun resetState() {
@@ -138,19 +210,22 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(summary = null, message = "Следующая синхронизация загрузит ${store.days} дн. заново") }
     }
 
-    fun sync(dryRun: Boolean, forceReconcile: Boolean = false) = launchBusy {
-        val app = getApplication<Application>()
-        val hc = if (HealthConnectClient.getSdkStatus(app) == HealthConnectClient.SDK_AVAILABLE) HealthConnectClient.getOrCreate(app) else null
-        val engine = SyncEngine(store, sdk, hc)
-        val report = engine.run(dryRun, forceReconcile) { p -> _state.update { it.copy(progress = p) } }
+    fun sync(dryRun: Boolean, forceReconcile: Boolean = false) = launchBusy { runSync(dryRun, forceReconcile) }
+
+    private suspend fun runSync(dryRun: Boolean, forceReconcile: Boolean) {
+        if (SyncRunner.busy) _state.update { it.copy(message = "Идёт фоновая синхронизация — подождите…") }
+        val report = SyncRunner.run(getApplication(), dryRun, forceReconcile) { p -> _state.update { it.copy(progress = p) } }
+            ?: return
         _state.update {
             it.copy(summary = report.summaryText(), message = when {
                 report.error != null -> report.error
+                report.stopped != null -> report.stopped
                 report.receiverOutdated -> SyncEngine.OUTDATED_TEXT
                 report.ok -> if (dryRun) "Пробный прогон завершён" else "Синхронизация завершена"
                 else -> "Есть ошибки — см. итог ниже; данные этих типов уйдут при следующей синхронизации"
             })
         }
+        refreshAuto()
     }
 
     private fun describe(e: Exception): String = when (e) {

@@ -54,6 +54,24 @@ class SyncStore(context: Context) {
 
     fun setLastSync(key: String, t: Instant) = p.edit().putLong("last.$key", t.toEpochMilli()).apply()
 
+    /** Забыть отметку и токен изменений типа: следующая синхронизация прочитает его окно целиком. */
+    fun clearLastSync(key: String) = p.edit().remove("last.$key").remove("hctoken.$key").apply()
+
+    /** Автосинхронизация в фоне (A-10): при подключении к Wi-Fi и раз в час. */
+    var autoEnabled: Boolean
+        get() = p.getBoolean("auto.enabled", true)
+        set(v) = p.edit().putBoolean("auto.enabled", v).apply()
+
+    /** Итог последней фоновой попытки: время и короткий текст (без значений здоровья). */
+    var autoStatus: String?
+        get() = p.getString("auto.status", null)
+        set(v) = p.edit().putString("auto.status", v).apply()
+
+    /** Последняя синхронизация без ошибок (любым путём) — чтобы не запускать фоновую сразу после неё. */
+    var lastOkAt: Instant?
+        get() = p.getLong("ok.at", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
+        set(v) = p.edit().putLong("ok.at", v?.toEpochMilli() ?: 0L).apply()
+
     fun lastReconcile(key: String): Instant? = p.getLong("reconcile.$key", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
 
     fun setLastReconcile(key: String, t: Instant) = p.edit().putLong("reconcile.$key", t.toEpochMilli()).apply()

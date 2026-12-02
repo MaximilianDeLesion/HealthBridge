@@ -1,0 +1,138 @@
+package io.github.maximiliandelesion.healthbridge.work
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.util.Log
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
+import io.github.maximiliandelesion.healthbridge.sync.SyncStore
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+/**
+ * Автосинхронизация (ТЗ A-10): при подключении к Wi-Fi (слушатель сети с PendingIntent — работает и когда
+ * приложение закрыто) и раз в час по расписанию; обе — WorkManager с условием «сеть без тарификации».
+ */
+object SyncScheduler {
+    private const val TAG = "HealthBridgeWork"
+    const val WORK_WIFI = "sync-wifi"
+    const val WORK_PERIODIC = "sync-periodic"
+    const val TAG_WIFI = "wifi"
+    const val TAG_PERIODIC = "periodic"
+    val PERIOD: Duration = Duration.ofHours(1)
+    /** Сразу после успешной синхронизации (и пустой очереди) событие Wi-Fi новую не запускает. */
+    private val DEBOUNCE: Duration = Duration.ofMinutes(2)
+
+    private val constraints: Constraints
+        get() = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
+
+    /** Включить или выключить расписание и слушатель сети по настройкам (вызывать при старте, после сопряжения…). */
+    fun ensure(context: Context) {
+        val app = context.applicationContext
+        val store = SyncStore(app)
+        if (store.pc == null || !store.autoEnabled) {
+            cancel(app)
+            return
+        }
+        val periodic = PeriodicWorkRequestBuilder<SyncWorker>(PERIOD.toMinutes(), TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .addTag(TAG_PERIODIC)
+            .build()
+        WorkManager.getInstance(app).enqueueUniquePeriodicWork(WORK_PERIODIC, ExistingPeriodicWorkPolicy.KEEP, periodic)
+        registerNetworkTrigger(app)
+    }
+
+    fun cancel(context: Context) {
+        val app = context.applicationContext
+        val wm = WorkManager.getInstance(app)
+        wm.cancelUniqueWork(WORK_WIFI)
+        wm.cancelUniqueWork(WORK_PERIODIC)
+        runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(pendingIntent(app)) }
+    }
+
+    /** Синхронизировать в фоне, как только будет Wi-Fi (событие сети, сопряжение). Вызывать не из главного потока. */
+    fun syncSoon(context: Context, debounce: Boolean = true) {
+        val app = context.applicationContext
+        val store = SyncStore(app)
+        if (store.pc == null || !store.autoEnabled) return
+        if (debounce && SyncRunner.outbox(app).size == 0 &&
+            store.lastOkAt?.let { Duration.between(it, Instant.now()) < DEBOUNCE } == true) return
+        val wm = WorkManager.getInstance(app)
+        // Уже идёт — не прерывать; ждёт повтора с паузой — заменить: сеть только что появилась.
+        val running = runCatching { wm.getWorkInfosForUniqueWork(WORK_WIFI).get() }.getOrDefault(emptyList())
+            .any { it.state == WorkInfo.State.RUNNING }
+        if (running) return
+        val req = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(constraints)
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .addTag(TAG_WIFI)
+            .build()
+        wm.enqueueUniqueWork(WORK_WIFI, ExistingWorkPolicy.REPLACE, req)
+        Log.i(TAG, "sync scheduled on Wi-Fi")
+    }
+
+    private fun pendingIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
+        context, 0, Intent(context, NetworkReceiver::class.java).setAction(NetworkReceiver.ACTION),
+        // Изменяемый: система дописывает в него сведения о сети. Intent явный, поэтому это безопасно.
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+    )
+
+    private fun registerNetworkTrigger(context: Context) {
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) // домашняя сеть может быть без интернета
+            .build()
+        try {
+            // Повторная регистрация с тем же PendingIntent заменяет прежнюю.
+            context.getSystemService(ConnectivityManager::class.java).registerNetworkCallback(request, pendingIntent(context))
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "network callback not registered: ${e.javaClass.simpleName}")
+        }
+    }
+}
+
+/** Wi-Fi подключён (слушатель сети): поставить синхронизацию в очередь WorkManager. */
+class NetworkReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION) return
+        val pending = goAsync()
+        Thread {
+            try {
+                SyncScheduler.syncSoon(context)
+            } finally {
+                pending.finish()
+            }
+        }.start()
+    }
+
+    companion object {
+        const val ACTION = "io.github.maximiliandelesion.healthbridge.WIFI_AVAILABLE"
+    }
+}
+
+/** После перезагрузки и обновления приложения слушатель сети нужно зарегистрировать заново. */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            SyncScheduler.ensure(context)
+        }
+    }
+}

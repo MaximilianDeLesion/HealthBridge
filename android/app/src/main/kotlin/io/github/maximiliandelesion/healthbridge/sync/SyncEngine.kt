@@ -29,6 +29,11 @@ data class TypeOutcome(
     val reconciled: Boolean? = null,
     /** Приёмник на ПК не принимает удаления/сверку: отметка типа не сдвинута, удаления уйдут в следующий раз. */
     val receiverOutdated: Boolean = false,
+    /** Пакетов этого типа осталось в очереди (ПК стал недоступен). */
+    val queued: Int = 0,
+    /** Пакетов, которые ПК отклонил насовсем (413/415/422): удалены из очереди. */
+    val dropped: Int = 0,
+    val droppedReason: String? = null,
     val error: String? = null,
 )
 
@@ -40,8 +45,16 @@ data class SyncReport(
     val sdkStatus: String,
     val outcomes: List<TypeOutcome>,
     val error: String? = null,
+    /** Пакетов в очереди после прогона (A-17). */
+    val pending: Int = 0,
+    /** Пакетов из очереди прошлых попыток, отправленных в этот раз. */
+    val fromQueue: Int = 0,
+    /** Отправка остановилась: ПК недоступен, телефон отозван… Новые данные после этого не читались. */
+    val stopped: String? = null,
+    /** Остановка из-за сети: стоит повторить попытку позже. */
+    val retryLater: Boolean = false,
 ) {
-    val ok: Boolean get() = error == null && outcomes.none { it.error != null } && !receiverOutdated
+    val ok: Boolean get() = error == null && stopped == null && outcomes.none { it.error != null || it.dropped > 0 } && !receiverOutdated
 
     val receiverOutdated: Boolean get() = outcomes.any { it.receiverOutdated }
 
@@ -50,10 +63,13 @@ data class SyncReport(
         append(", ").append(startedAt.atZone(ZoneId.systemDefault()).toLocalDateTime().withNano(0).toString().replace('T', ' '))
         append('\n').append("Samsung SDK: ").append(sdkStatus)
         error?.let { append('\n').append("Ошибка: ").append(it) }
+        stopped?.let { append('\n').append(it) }
+        if (fromQueue > 0) append('\n').append("Из очереди отправлено пакетов: ").append(fromQueue)
+        if (pending > 0) append('\n').append("В очереди на телефоне пакетов: ").append(pending)
         if (receiverOutdated) append('\n').append(SyncEngine.OUTDATED_TEXT)
         for (o in outcomes) {
             if (o.records == 0 && o.points == 0 && o.error == null && o.skippedSamsung == 0 && o.unreadable == 0 &&
-                o.deletions == 0 && o.deletedOnPc == 0 && o.reconciled != false) continue
+                o.deletions == 0 && o.deletedOnPc == 0 && o.reconciled != false && o.queued == 0 && o.dropped == 0) continue
             append('\n').append("• ").append(o.title).append(": ")
             val parts = buildList {
                 if (o.records > 0) add("записей ${o.records}")
@@ -66,26 +82,45 @@ data class SyncReport(
                 if (o.reconciled == true) add("сверка")
                 if (o.receiverOutdated) add("удаления и сверка не отправлены: приёмник устарел")
                 else if (o.reconciled == false) add("сверка пропущена: чтение неполное")
+                if (o.queued > 0) add("в очереди пакетов ${o.queued}")
+                if (o.dropped > 0) add("ПК отклонил пакетов ${o.dropped}" + (o.droppedReason?.let { " ($it)" } ?: ""))
                 if (o.full) add("полная загрузка")
                 o.error?.let { add("ошибка: $it") }
             }
             append(parts.joinToString("; "))
         }
-        if (outcomes.all { it.records == 0 && it.points == 0 && it.deletions == 0 && it.deletedOnPc == 0 && it.error == null }) {
+        if (stopped == null && error == null && fromQueue == 0 &&
+            outcomes.all { it.records == 0 && it.points == 0 && it.deletions == 0 && it.deletedOnPc == 0 && it.error == null }) {
             append('\n').append("Новых данных нет.")
         }
     }
 }
 
+class OutboxFullException : Exception("outbox full")
+
 /**
- * Синхронизация «телефон → ПК» (ТЗ A-6…A-9, A-16): Samsung Health Data SDK — основной источник,
- * Health Connect — данные других приложений. Отметка типа сдвигается только после успешной отправки.
+ * Синхронизация «телефон → ПК» (ТЗ A-6…A-9, A-16, A-17): Samsung Health Data SDK — основной источник,
+ * Health Connect — данные других приложений. Прочитанное ложится в очередь [outbox]; отметка типа сдвигается,
+ * когда его пакеты записаны в очередь, затем очередь отправляется на ПК по порядку.
  */
 class SyncEngine(
     private val store: SyncStore,
     private val sdk: SamsungSdkSource,
     private val hcClient: HealthConnectClient?,
+    private val outbox: Outbox,
 ) {
+    /** Итоги отправки пакетов одного типа (из очереди). */
+    private class Sums {
+        var accepted = 0
+        var duplicates = 0
+        var rejected = 0
+        var deleted = 0
+        var reconcileRefused = false
+        var outdated = false
+        var dropped = 0
+        var dropError: String? = null
+    }
+
     /**
      * [forceReconcile] — сверить удаления по всем типам-записям сейчас (кнопка); иначе сверка типа раз в
      * [RECONCILE_EVERY]. Сверка = полное чтение окна [days] дней и список id (`present`).
@@ -140,7 +175,19 @@ class SyncEngine(
             null // не ответил — узнаем по ответу на пакет
         }
 
-        suspend fun step(key: String, title: String, block: suspend (Collected) -> TypeOutcome) {
+        // Сначала — то, что осталось в очереди с прошлых попыток (A-17).
+        val sums = HashMap<String, Sums>()
+        var stopped: String? = null
+        var fromQueue = 0
+        if (!dryRun && client != null) {
+            val before = outbox.size
+            stopped = drain(client, sums)
+            fromQueue = before - outbox.size
+        }
+
+        suspend fun step(key: String, title: String, block: suspend (Collected) -> TypeOutcome): TypeOutcome? {
+            // ПК недоступен — новые данные не читаем: они и так лежат в источнике.
+            if (stopped != null) return null
             onProgress(SyncProgress(done, total, title))
             val t0 = Instant.now()
             val c = Collected()
@@ -155,13 +202,19 @@ class SyncEngine(
                     c.present.clear()
                     outdated = true
                 }
-                if (dryRun || c.isEmpty) read else sendAll(client!!, c, read)
+                if (!dryRun && !c.isEmpty) {
+                    if (outbox.bytes > Outbox.MAX_BYTES) throw OutboxFullException()
+                    outbox.enqueue(key, batches(c, store.deviceId))
+                }
+                read
             } catch (e: CancellationException) {
                 throw e
             } catch (e: PinMismatchException) {
                 TypeOutcome(key, title, false, error = "отпечаток сертификата ПК изменился — сопрягите заново")
             } catch (e: PcHttpException) {
                 TypeOutcome(key, title, false, error = "ПК ответил ${e.status} ${e.code}")
+            } catch (e: OutboxFullException) {
+                TypeOutcome(key, title, false, error = "очередь на телефоне переполнена — данные уйдут, когда ПК примет очередь")
             } catch (e: Exception) {
                 TypeOutcome(key, title, false, error = e.javaClass.simpleName)
             }
@@ -172,9 +225,25 @@ class SyncEngine(
                 store.setLastSync(key, t0)
                 if (result.reconciled == true) store.setLastReconcile(key, t0)
             }
-            Log.i(TAG, "type=$key full=${result.full} records=${result.records} points=${result.points} accepted=${result.accepted} duplicates=${result.duplicates} rejected=${result.rejected} skipped=${result.skippedSamsung} deletions=${result.deletions} deletedOnPc=${result.deletedOnPc} reconciled=${result.reconciled} outdated=${result.receiverOutdated} error=${result.error}")
+            if (!dryRun && client != null && result.error == null) {
+                stopped = drain(client, sums)
+                val s = sums[key]
+                if (s != null) {
+                    result = result.copy(
+                        accepted = s.accepted, duplicates = s.duplicates, rejected = s.rejected, deletedOnPc = s.deleted,
+                        reconciled = if (s.reconcileRefused || s.outdated) result.reconciled?.let { false } else result.reconciled,
+                        // Не error: данные типа уже в очереди, отметки и токен сдвинуты — повтор не поможет.
+                        receiverOutdated = result.receiverOutdated || s.outdated, dropped = s.dropped,
+                        droppedReason = s.dropError,
+                    )
+                }
+                val left = outbox.entries().count { it.key == key }
+                if (left > 0) result = result.copy(queued = left)
+            }
+            Log.i(TAG, "type=$key full=${result.full} records=${result.records} points=${result.points} accepted=${result.accepted} duplicates=${result.duplicates} rejected=${result.rejected} skipped=${result.skippedSamsung} deletions=${result.deletions} deletedOnPc=${result.deletedOnPc} reconciled=${result.reconciled} outdated=${result.receiverOutdated} queued=${result.queued} dropped=${result.dropped} error=${result.error}")
             outcomes += result
             done++
+            return result
         }
 
         for (kind in sdkOrder) {
@@ -199,7 +268,7 @@ class SyncEngine(
                 val type = spec.type
                 val recon = type != null && reconcileDue(key)
                 var newToken: String? = null
-                step(key, "Health Connect: ${spec.id}") { c ->
+                val outcome = step(key, "Health Connect: ${spec.id}") { c ->
                     val readStart = Instant.now()
                     // Сверка — полное чтение по времени (новый токен изменений берётся там же).
                     val token = if (last == null || recon) null else store.hcToken(key)
@@ -212,7 +281,8 @@ class SyncEngine(
                     TypeOutcome(key, "Health Connect: ${spec.id}", full = token == null, skippedSamsung = r.skippedSamsung,
                         unreadable = r.unreadable, reconciled = reconciled)
                 }
-                if (!dryRun && outcomes.last().error == null && !outcomes.last().receiverOutdated) store.setHcToken(key, newToken)
+                // Токен сдвигается вместе с отметкой: данные типа уже в очереди.
+                if (!dryRun && outcome != null && outcome.error == null && !outcome.receiverOutdated) store.setHcToken(key, newToken)
             }
             if (hcSteps) {
                 val key = "hc.Steps"
@@ -227,31 +297,65 @@ class SyncEngine(
             }
         }
         onProgress(SyncProgress(total, total, null))
-        val report = SyncReport(dryRun, startedAt, sdkStatus, outcomes)
+        val report = SyncReport(dryRun, startedAt, sdkStatus, outcomes, pending = if (dryRun) 0 else outbox.size,
+            fromQueue = fromQueue, stopped = stopped, retryLater = stopped == STOP_NETWORK)
         if (!dryRun) store.lastSummary = report.summaryText()
         return report
     }
 
-    private suspend fun sendAll(client: PcClient, c: Collected, base: TypeOutcome): TypeOutcome {
-        var acc = 0
-        var dup = 0
-        var rej = 0
-        var del = 0
-        var reconciled = base.reconciled
-        var outdated = false
-        for (b in batches(c, store.deviceId)) {
-            val r = client.send(b)
-            // Пакет с удалениями/сверкой, а в ответе нет поля deleted — приёмник старый и их проигнорировал.
-            if ((b.deleted.isNotEmpty() || b.present.isNotEmpty()) && r.deleted == null) outdated = true
-            acc += r.accepted
-            dup += r.duplicates
-            rej += r.rejected
-            del += r.deleted ?: 0
-            if (r.errors.any { it.code == "reconcile_refused" }) reconciled = false
+    /**
+     * Отправляет очередь по порядку (docs/PROTOCOL.md «Очередь и повторы»). 200 — пакет удаляется из очереди;
+     * сеть или 5xx (после повторов клиента) — остановка до следующей попытки; 401/409/смена отпечатка — остановка;
+     * прочие 4xx — пакет удаляется с ошибкой. Возвращает причину остановки или null, если очередь ушла целиком.
+     */
+    private suspend fun drain(client: PcClient, sums: MutableMap<String, Sums>): String? {
+        for (e in outbox.entries()) {
+            val s = sums.getOrPut(e.key) { Sums() }
+            val b = try {
+                outbox.read(e)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Log.w(TAG, "outbox file unreadable, dropped: ${e.file.name} ${ex.javaClass.simpleName}")
+                outbox.remove(e)
+                s.dropped++
+                continue
+            }
+            val r = try {
+                client.send(b)
+            } catch (ex: PinMismatchException) {
+                return STOP_PIN
+            } catch (ex: PcHttpException) {
+                when {
+                    ex.status == 401 -> return STOP_UNAUTHORIZED
+                    ex.status == 409 -> return STOP_PROTO
+                    ex.status >= 500 -> return STOP_NETWORK
+                    else -> {
+                        Log.w(TAG, "batch ${b.batchId.take(8)} refused by PC: ${ex.status} ${ex.code}, dropped from outbox")
+                        outbox.remove(e)
+                        s.dropped++
+                        s.dropError = "${ex.status} ${ex.code}"
+                        continue
+                    }
+                }
+            } catch (ex: java.io.IOException) {
+                return STOP_NETWORK
+            }
+            outbox.remove(e)
+            s.accepted += r.accepted
+            s.duplicates += r.duplicates
+            s.rejected += r.rejected
+            s.deleted += r.deleted ?: 0
+            if (r.errors.any { it.code == "reconcile_refused" }) s.reconcileRefused = true
+            // Пакет с удалениями/сверкой, а в ответе нет поля deleted — приёмник старый и их проигнорировал:
+            // забыть отметку типа, чтобы удаления прочитались и ушли снова.
+            if ((b.deleted.isNotEmpty() || b.present.isNotEmpty()) && r.deleted == null) {
+                s.outdated = true
+                store.clearLastSync(e.key)
+            }
             if (r.errors.isNotEmpty()) Log.w(TAG, "batch ${b.batchId.take(8)} rejected=${r.rejected} errors=${r.errors.size} first=${r.errors.firstOrNull()?.let { "${it.code}:${it.message}" }}")
         }
-        return base.copy(accepted = acc, duplicates = dup, rejected = rej, deletedOnPc = del,
-            reconciled = if (outdated) reconciled?.let { false } else reconciled, receiverOutdated = outdated)
+        return null
     }
 
     companion object {
@@ -259,6 +363,10 @@ class SyncEngine(
         const val MAX_RECORDS = 500
         const val MAX_POINTS = 20_000
         private val CHANGES_OVERLAP: Duration = Duration.ofMinutes(10)
+        const val STOP_NETWORK = "ПК не отвечает — пакеты ждут в очереди на телефоне и уйдут при следующей попытке."
+        const val STOP_UNAUTHORIZED = "ПК не узнаёт телефон (отозван?) — сопрягите заново; пакеты ждут в очереди."
+        const val STOP_PROTO = "Приёмник на ПК другой версии протокола — обновите его; пакеты ждут в очереди."
+        const val STOP_PIN = "Отпечаток сертификата ПК изменился — сопрягите заново; пакеты ждут в очереди."
         const val FEATURE_DELETED = "deleted"
         const val FEATURE_PRESENT = "present"
         const val OUTDATED_TEXT = "Приёмник на ПК устарел — перезапустите его (healthbridge receiver из обновлённой папки pc). " +

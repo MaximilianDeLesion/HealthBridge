@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +18,9 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.github.maximiliandelesion.healthbridge.ui.CatalogActions
 import io.github.maximiliandelesion.healthbridge.ui.CatalogScreen
 import io.github.maximiliandelesion.healthbridge.ui.CatalogViewModel
@@ -40,6 +44,7 @@ class MainActivity : ComponentActivity() {
         val next = afterLocalNetwork
         afterLocalNetwork = null
         if (granted) next?.invoke() else toast("Без доступа к локальной сети телефон не увидит ПК")
+        syncViewModel.refreshAuto()
     }
 
     private val permissionsLauncher = registerForActivityResult(
@@ -82,6 +87,11 @@ class MainActivity : ComponentActivity() {
             onReconcile = { withLocalNetwork { syncViewModel.sync(dryRun = false, forceReconcile = true) } },
             onForget = { syncViewModel.forget() },
             onReset = { syncViewModel.resetState() },
+            onScanQr = { withLocalNetwork { scanQr() } },
+            onAuto = { syncViewModel.setAuto(it) },
+            onBattery = { requestIgnoreBattery() },
+            onAppSettings = { openAppSettings() },
+            onLocalNetwork = { withLocalNetwork { syncViewModel.refreshAuto() } },
         )
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -94,6 +104,29 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshEnvironment()
+        syncViewModel.refreshAuto()
+    }
+
+    /**
+     * Сканер QR-кода Google Play services (A-14): камера открывается в его окне, приложению разрешение камеры
+     * не нужно. Без Play services — ручной ввод.
+     */
+    private fun scanQr() {
+        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
+        GmsBarcodeScanning.getClient(this, options).startScan()
+            .addOnSuccessListener { syncViewModel.onScanned(it.rawValue) }
+            .addOnFailureListener { toast("Сканер QR недоступен (${it.javaClass.simpleName}) — введите адрес и ключ вручную") }
+    }
+
+    /** A-11: снять оптимизацию батареи (системный диалог «Разрешить работу в фоне?»). */
+    private fun requestIgnoreBattery() {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+        runCatching { startActivity(intent) }.onFailure { openAppSettings() }
+    }
+
+    private fun openAppSettings() {
+        runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            .onFailure { toast("Не удалось открыть настройки приложения") }
     }
 
     private fun withLocalNetwork(block: () -> Unit) {

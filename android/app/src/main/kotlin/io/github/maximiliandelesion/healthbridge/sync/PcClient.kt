@@ -106,7 +106,7 @@ class PcClient(private val host: String, private val port: Int, private val pinn
      * Отправляет пакет; при сбое сети или 5xx повторяет с нарастающей паузой (A-16).
      * Повтор безопасен: тот же batch_id приёмник не применяет дважды.
      */
-    suspend fun send(batch: OutBatch, attempts: Int = 4): BatchResult {
+    suspend fun send(batch: OutBatch, attempts: Int = 3): BatchResult {
         val body = ProtocolJson.encodeToString(batch).toByteArray()
         var pause = 2_000L
         var last: Exception? = null

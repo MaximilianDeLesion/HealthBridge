@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Health Connect: только чтение (ТЗ A-1, S-8). Запись в Samsung Health / Health Connect не запрашивается. -->
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
@@ -43,6 +44,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
+    <!-- Автосинхронизация (ТЗ A-10, A-11): слушатель Wi-Fi, запуск после перезагрузки, подсказка про батарею. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Ускоренная работа WorkManager на Android 11 и ниже идёт как служба переднего плана (синхронизация данных). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
     <queries>
         <!-- Health Connect (APK для Android 9–13 и системный модуль Android 14+) и Samsung Health. -->
         <package android:name="com.google.android.apps.healthdata" />
@@ -52,6 +61,7 @@
     </queries>
 
     <application
+        android:name=".HealthBridgeApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"
@@ -89,5 +99,29 @@
                 <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Wi-Fi подключён: PendingIntent слушателя сети (SyncScheduler). Не экспортируется. -->
+        <receiver
+            android:name=".work.NetworkReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".work.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
+        <!-- Сканер QR-кода Google Play services: модуль скачивается заранее, при установке. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
     </application>
 </manifest>

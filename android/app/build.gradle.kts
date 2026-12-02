@@ -30,8 +30,8 @@ android {
         // SDK Samsung требует API 29; сборка без SDK остаётся на minSdk 28 (ТЗ).
         minSdk = if (withSamsungSdk) 29 else 28
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 6
+        versionName = "0.4.0"
     }
 
     buildTypes {
@@ -43,6 +43,11 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    // android.util.Log в юнит-тестах — заглушка (поиск ПК и очередь пишут в журнал).
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     buildFeatures {
@@ -77,6 +82,9 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.health.connect.client)
     implementation(libs.kotlinx.serialization.json)
+    // S4: фоновая синхронизация (A-10) и сканер QR-кода сопряжения из Google Play services (A-14, без разрешения камеры).
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.play.services.code.scanner)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     if (samsungSdkAar != null) {

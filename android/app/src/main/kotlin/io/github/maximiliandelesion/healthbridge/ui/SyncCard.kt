@@ -2,6 +2,7 @@ package io.github.maximiliandelesion.healthbridge.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,9 +14,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
@@ -37,12 +40,17 @@ class SyncActions(
     val onReconcile: () -> Unit,
     val onForget: () -> Unit,
     val onReset: () -> Unit,
+    val onScanQr: () -> Unit,
+    val onAuto: (Boolean) -> Unit,
+    val onBattery: () -> Unit,
+    val onAppSettings: () -> Unit,
+    val onLocalNetwork: () -> Unit,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SyncCard(state: SyncUiState, actions: SyncActions) {
-    // Пока идёт синхронизация, экран не гаснет: фоновая работа — этап S4.
+    // Пока идёт синхронизация с экрана, он не гаснет (первая загрузка бывает долгой).
     val view = LocalView.current
     DisposableEffect(state.busy) {
         view.keepScreenOn = state.busy
@@ -54,8 +62,14 @@ fun SyncCard(state: SyncUiState, actions: SyncActions) {
             val paired = state.paired
             if (paired == null) {
                 Text(
-                    "На ПК: healthbridge receiver и healthbridge pair. Введите адрес, порт и ключ, которые он показал " +
-                        "(или вставьте ссылку healthbridge://pair…), нажмите «Проверить ПК» и сверьте отпечаток.",
+                    "На ПК: в меню иконки HealthBridge в трее — «Сопрячь телефон…» (или команда healthbridge pair). " +
+                        "Наведите камеру на QR-код — сопряжение и первая загрузка пройдут сами.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Button(onClick = actions.onScanQr, enabled = !state.busy) { Text("Сканировать QR-код ПК") }
+                Text(
+                    "Запасной путь: введите адрес, порт и ключ, которые показал ПК (или вставьте ссылку healthbridge://pair…), " +
+                        "нажмите «Проверить ПК» и сверьте отпечаток.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
@@ -107,6 +121,7 @@ fun SyncCard(state: SyncUiState, actions: SyncActions) {
                     OutlinedButton(onClick = actions.onReset, enabled = !state.busy) { Text("Загрузить заново") }
                     OutlinedButton(onClick = actions.onForget, enabled = !state.busy) { Text("Забыть ПК") }
                 }
+                AutoSection(state, actions)
             }
             state.progress?.let { p ->
                 if (p.total > 0) LinearProgressIndicator(progress = { p.done.toFloat() / p.total }, modifier = Modifier.fillMaxWidth())
@@ -116,5 +131,54 @@ fun SyncCard(state: SyncUiState, actions: SyncActions) {
             state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             state.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
+    }
+}
+
+/** Автосинхронизация (A-10, A-11, A-17): переключатель, итог фоновой попытки, очередь, подсказки. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AutoSection(state: SyncUiState, actions: SyncActions) {
+    Text("Автоматически", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Отправлять при подключении к Wi-Fi и раз в час, без открытия приложения",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+        )
+        Switch(checked = state.autoEnabled, onCheckedChange = actions.onAuto)
+    }
+    if (state.autoEnabled) {
+        Text("Последняя фоновая попытка: ${state.autoStatus ?: "ещё не было"}", style = MaterialTheme.typography.bodySmall)
+    }
+    if (state.pending > 0) {
+        Text(
+            "В очереди на телефоне пакетов: ${state.pending} — уйдут, когда ПК будет доступен.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    if (!state.localNetworkOk) {
+        Text(
+            "Нет доступа к локальной сети — без него телефон не найдёт ПК.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+        )
+        OutlinedButton(onClick = actions.onLocalNetwork) { Text("Разрешить доступ к сети") }
+    }
+    if (state.autoEnabled && !state.batteryOk) {
+        Text(
+            "Samsung усыпляет приложения в фоне — тогда данные не уйдут, пока HealthBridge не открыт. " +
+                "Нажмите «Разрешить работу в фоне», затем в настройках приложения: Батарея → «Без ограничений». " +
+                "И проверьте: Настройки → Батарея → Ограничения фоновой работы — HealthBridge не должен быть " +
+                "в «Спящих» и «Глубоко спящих» приложениях.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = actions.onBattery) { Text("Разрешить работу в фоне") }
+            OutlinedButton(onClick = actions.onAppSettings) { Text("Настройки приложения") }
+        }
+    } else if (state.autoEnabled) {
+        Text(
+            "Оптимизация батареи снята. На Samsung проверьте ещё: Настройки → Батарея → Ограничения фоновой работы — " +
+                "HealthBridge не в «Спящих» и «Глубоко спящих».",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
