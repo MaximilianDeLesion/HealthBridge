@@ -13,6 +13,14 @@ uv sync
 uv run pytest -q
 ```
 
+Короче — скриптом `tools\hb.ps1`: он задаёт `UV_PROJECT_ENVIRONMENT` и запускает `uv run healthbridge …`
+(например, `powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 receiver`). Без этой переменной `uv run`
+создаёт окружение `pc\.venv` прямо на Диске.
+
+**Переход с `pc\.venv` на окружение вне Диска.** Остановите приёмник, затем запустите
+`hb.ps1 install-claude` (конфиг Claude Desktop укажет на Python из нового окружения) и `hb.ps1 receiver`,
+перезапустите Claude Desktop. После этого папку `pc\.venv` можно удалить.
+
 `.python-version` = 3.13 (интерпретатор uv). Python из Microsoft Store не подходит: он работает в «песочнице» и
 перенаправляет запись в `%LOCALAPPDATA%`.
 
