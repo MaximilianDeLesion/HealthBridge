@@ -39,6 +39,10 @@
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
 
+    <!-- Отправка на ПК по домашней сети (ТЗ A-16). На Android 17+ локальная сеть — отдельное разрешение. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
     <queries>
         <!-- Health Connect (APK для Android 9–13 и системный модуль Android 14+) и Samsung Health. -->
         <package android:name="com.google.android.apps.healthdata" />

@@ -30,8 +30,8 @@ android {
         // SDK Samsung требует API 29; сборка без SDK остаётся на minSdk 28 (ТЗ).
         minSdk = if (withSamsungSdk) 29 else 28
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     buildTypes {

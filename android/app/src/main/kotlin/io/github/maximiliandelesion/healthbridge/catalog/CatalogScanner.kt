@@ -4,12 +4,18 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import io.github.maximiliandelesion.healthbridge.report.ReportFormatter
 import io.github.maximiliandelesion.healthbridge.report.TypeEntry
 import io.github.maximiliandelesion.healthbridge.report.TypeStatus
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Period
+import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.reflect.KClass
@@ -64,7 +70,13 @@ class CatalogScanner(private val client: HealthConnectClient) {
             return base.copy(status = TypeStatus.NO_PERMISSION, permissionGranted = false)
         }
         return try {
-            val c = count(type)
+            val c = try {
+                count(type)
+            } catch (e: IllegalArgumentException) {
+                // Часть записей шагов Health Connect не может разобрать (её пишет встроенный трекер телефона):
+                // тогда считаем дни с шагами по суточным агрегатам — они записи не разбирают.
+                if (type.recordClass == StepsRecord::class) countStepsByDay() else throw e
+            }
             base.copy(
                 status = if (c.records > 0) TypeStatus.HAS_DATA else TypeStatus.NO_DATA,
                 permissionGranted = true,
@@ -126,6 +138,33 @@ class CatalogScanner(private val client: HealthConnectClient) {
                 break
             }
         } while (token != null)
+        return c
+    }
+
+    /** Шаги по дням через агрегаты: records = число дней с шагами, источники — по дням. */
+    private suspend fun countStepsByDay(): Counts {
+        val c = Counts()
+        val end = LocalDateTime.now().plusDays(1)
+        var from = LocalDate.of(2012, 1, 1).atStartOfDay()
+        while (from < end) {
+            val to = minOf(from.plusYears(1), end)
+            val groups = client.aggregateGroupByPeriod(
+                AggregateGroupByPeriodRequest(setOf(StepsRecord.COUNT_TOTAL), TimeRangeFilter.between(from, to), Period.ofDays(1))
+            )
+            for (g in groups) {
+                if ((g.result[StepsRecord.COUNT_TOTAL] ?: 0L) <= 0L) continue
+                c.records++
+                val t = g.startTime.toInstant(ZoneOffset.UTC)
+                val first = c.first
+                val last = c.last
+                if (first == null || t < first) c.first = t
+                if (last == null || t > last) c.last = t
+                g.result.dataOrigins.forEach { c.origins.merge(it.packageName, 1L, Long::plus) }
+            }
+            from = to
+        }
+        c.details["aggregatedDays"] = c.records
+        c.details["recordsUnreadable"] = 1
         return c
     }
 

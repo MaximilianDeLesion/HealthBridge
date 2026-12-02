@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.health.connect.client.PermissionController
@@ -23,11 +25,22 @@ import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkReportFormatter
 import io.github.maximiliandelesion.healthbridge.ui.HealthBridgeTheme
 import io.github.maximiliandelesion.healthbridge.ui.SdkProbeActions
 import io.github.maximiliandelesion.healthbridge.ui.SdkProbeViewModel
+import io.github.maximiliandelesion.healthbridge.ui.SyncActions
+import io.github.maximiliandelesion.healthbridge.ui.SyncViewModel
 import io.github.maximiliandelesion.healthbridge.ui.clipboardReport
 
 class MainActivity : ComponentActivity() {
     private val viewModel: CatalogViewModel by viewModels()
     private val sdkViewModel: SdkProbeViewModel by viewModels()
+    private val syncViewModel: SyncViewModel by viewModels()
+    private var afterLocalNetwork: (() -> Unit)? = null
+
+    // Android 17+: доступ к локальной сети — отдельное разрешение (иначе соединение с ПК не проходит).
+    private val localNetworkLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val next = afterLocalNetwork
+        afterLocalNetwork = null
+        if (granted) next?.invoke() else toast("Без доступа к локальной сети телефон не увидит ПК")
+    }
 
     private val permissionsLauncher = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract()
@@ -57,16 +70,38 @@ class MainActivity : ComponentActivity() {
                     .onFailure { toast("Не удалось открыть браузер: ${SdkHints.GUIDE_URL}") }
             },
         )
+        val syncActions = SyncActions(
+            onHost = syncViewModel::onHost,
+            onPort = syncViewModel::onPort,
+            onKey = syncViewModel::onKey,
+            onDays = syncViewModel::onDays,
+            onCheck = { withLocalNetwork { syncViewModel.check() } },
+            onPair = { withLocalNetwork { syncViewModel.pair() } },
+            onSync = { withLocalNetwork { syncViewModel.sync(dryRun = false) } },
+            onDryRun = { syncViewModel.sync(dryRun = true) },
+            onForget = { syncViewModel.forget() },
+            onReset = { syncViewModel.resetState() },
+        )
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             val sdkState by sdkViewModel.state.collectAsStateWithLifecycle()
-            HealthBridgeTheme { CatalogScreen(state, actions, sdkState, sdkActions) }
+            val syncState by syncViewModel.state.collectAsStateWithLifecycle()
+            HealthBridgeTheme { CatalogScreen(state, actions, sdkState, sdkActions, syncState, syncActions) }
         }
     }
 
     override fun onResume() {
         super.onResume()
         viewModel.refreshEnvironment()
+    }
+
+    private fun withLocalNetwork(block: () -> Unit) {
+        if (Build.VERSION.SDK_INT < 37 || checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) {
+            block()
+            return
+        }
+        afterLocalNetwork = block
+        localNetworkLauncher.launch(LOCAL_NETWORK)
     }
 
     private fun requestPermissions() {
@@ -114,4 +149,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    companion object {
+        private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+    }
 }

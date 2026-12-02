@@ -41,13 +41,16 @@ fun CatalogScreen(
     actions: CatalogActions,
     sdkState: SdkProbeUiState,
     sdkActions: SdkProbeActions,
+    syncState: SyncUiState,
+    syncActions: SyncActions,
 ) {
-    Scaffold(topBar = { TopAppBar(title = { Text("Каталог данных") }) }) { padding ->
+    Scaffold(topBar = { TopAppBar(title = { Text("HealthBridge") }) }) { padding ->
         LazyColumn(
             modifier = Modifier.padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item { SyncCard(syncState, syncActions) }
             item { DeviceCard(state) }
             item { HealthConnectCard(state, actions) }
             item { SdkProbeCard(state.samsungHealth, sdkState, sdkActions) }
