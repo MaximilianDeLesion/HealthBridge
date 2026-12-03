@@ -30,13 +30,29 @@ android {
         // SDK Samsung требует API 29; сборка без SDK остаётся на minSdk 28 (ТЗ).
         minSdk = if (withSamsungSdk) 29 else 28
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.5.0"
+        versionCode = 10
+        versionName = "1.0.0"
+    }
+
+    // Подпись релиза (S7). Ключ в git не лежит: путь и пароли приходят из переменных окружения
+    // (в GitHub Actions — из секретов, см. .github/workflows/release.yml). Нет ключа — релиз подписывается
+    // отладочным ключом: такой APK ставится, но обновление поверх APK с другой подписью Android не примет.
+    val releaseKeystore = System.getenv("HB_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let { file(it) }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("HB_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("HB_KEY_ALIAS")
+                keyPassword = System.getenv("HB_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -48,6 +64,12 @@ android {
     // android.util.Log в юнит-тестах — заглушка (поиск ПК и очередь пишут в журнал).
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+
+    // lintVitalRelease (входит в assembleRelease) ругается на registerForActivityResult из-за старого androidx.fragment
+    // в зависимостях. Fragment в приложении не используется: MainActivity — ComponentActivity.
+    lint {
+        disable += "InvalidFragmentVersionForActivityResult"
     }
 
     buildFeatures {
