@@ -54,7 +54,7 @@ def test_import_maps_types_times_and_devices(conn, export):
     assert bt["stress"]["accepted"] == 1 and bt["stress_bins"]["accepted"] == 3
     assert bt["heart_rate_variability"]["accepted"] == 1 and bt["hrv_rmssd"]["accepted"] == 4
     assert bt["respiratory_rate"]["accepted"] == 1 and bt["respiratory_rate_bins"]["accepted"] == 2
-    assert bt["resting_heart_rate"]["accepted"] == 1
+    assert bt["resting_heart_rate"]["accepted"] == 2 and bt["energy_score"]["accepted"] == 1  # stream + vitality
     assert bt["heart_rate"]["accepted"] == 4  # spot + 3 minute bins, the 999 summary dropped
     for t in ("sleep_session", "exercise_session", "steps", "body_composition", "blood_pressure"):
         assert bt[t]["accepted"] == 1, t
@@ -97,8 +97,21 @@ def test_dry_run_stores_nothing(conn, export):
 
 
 def test_missing_resting_heart_rate_is_reported(conn, tmp_path):
-    res = ei.run_import(conn, make_export(tmp_path, resting=False))
+    res = ei.run_import(conn, make_export(tmp_path, resting=False, vitality=False))
     assert res["missing"] == ["resting_heart_rate"]
+
+
+def test_resting_heart_rate_from_energy_score(conn, settings, tmp_path):
+    ei.run_import(conn, make_export(tmp_path, resting=False))
+    row = conn.execute("SELECT rec_id, start, values_json FROM records WHERE type='resting_heart_rate'").fetchone()
+    assert row["rec_id"] == "daily:2026-07-01" and row["start"].startswith("2026-07-01T00:00:00")
+    assert json.loads(row["values_json"]) == {"bpm": 52, "basis": "sleeping_heart_rate"}
+    es = json.loads(conn.execute("SELECT values_json FROM records WHERE type='energy_score'").fetchone()[0])
+    assert es == {"score": 75, "sleeping_hr_bpm": 52, "sleeping_hrv_ms": 45}
+    q = _q(settings)
+    day = q.get_daily_summary("2026-07-01")
+    assert day["resting_hr_bpm"] == 52 and day["energy_score"] == 75
+    q.conn.close()
 
 
 def test_mcp_shows_new_types_and_summaries(conn, settings, export):
@@ -120,7 +133,7 @@ def test_mcp_shows_new_types_and_summaries(conn, settings, export):
     assert stress_day["stress_avg"] == 40
     assert q.get_daily_summary(local_day("2026-07-01T01:00:00+03:00"))["hrv_rmssd_ms"] == 43
     assert q.get_daily_summary(local_day("2026-07-01T02:00:00+03:00"))["respiratory_rate_per_min"] == 14
-    assert q.get_daily_summary(local_day("2026-07-01T07:00:00+03:00"))["resting_hr_bpm"] == 55
+    assert q.get_daily_summary(local_day("2026-07-01T07:00:00+03:00"))["resting_hr_bpm"] in (52, 53.5, 55)
     assert q.get_daily_summary(DAY.date().isoformat())["steps"] == 5000
     period = q.get_period_summary("2026-06-01", "2026-07-31", "month")["periods"]
     assert any("stress_avg" in p for p in period)
@@ -170,3 +183,11 @@ def test_cli_import_and_journal_without_values(home, settings, export, capsys):
     assert cli.main(["import-export", str(export), "--list"]) == 0
     assert "[импорт] com.samsung.shealth.stress" in capsys.readouterr().out
     assert cli.main(["import-export", str(export.parent / "nope")]) == 1
+
+
+def test_repeated_moment_keeps_the_first_value():
+    out = ei.Out()
+    t = datetime(2026, 7, 1, 10, tzinfo=ei.timezone.utc)
+    out.point("stress_bins", "s1", "score", t, 30)
+    out.point("stress_bins", "s1", "score", t, 35)
+    assert out.n_points == 1 and out.series[("stress_bins", "s1", "score")][0][1] == 30

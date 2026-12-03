@@ -44,6 +44,7 @@ STEP_TREND = "com.samsung.shealth.step_daily_trend"
 WEIGHT = "com.samsung.health.weight"
 BLOOD_PRESSURE = "com.samsung.shealth.blood_pressure"
 DEVICE_PROFILE = "com.samsung.health.device_profile"
+VITALITY = "com.samsung.shealth.vitality_score"
 
 SLEEP_STAGES = {40001: "awake", 40002: "light", 40003: "deep", 40004: "rem"}
 ALL_DEVICES = -2  # step_daily_trend.source_type: every device merged without double counting
@@ -212,6 +213,17 @@ def iso(dt: datetime) -> str:
     return dt.isoformat(timespec="milliseconds")
 
 
+def _day(raw: str) -> date | None:
+    """day_time: the local day as 'YYYY-MM-DD 00:00:00.000' (or epoch ms of that midnight in UTC)."""
+    raw = (raw or "").strip()
+    if raw.isdigit():
+        return datetime.fromtimestamp(int(raw) / 1000, tz=timezone.utc).date()
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+
+
 def bins_of(payload) -> list[dict]:
     if isinstance(payload, dict):
         payload = next((v for v in payload.values() if isinstance(v, list)), None)
@@ -234,10 +246,17 @@ class Out:
     records: list = field(default_factory=list)
     series: dict = field(default_factory=lambda: defaultdict(list))  # (type, ref, unit) -> points
     n_points: int = 0
+    seen: set = field(default_factory=set)  # (type, ref, ms) already taken in this stream
 
     def point(self, stype: str, ref: str, unit: str, t: datetime | None, v: float | None):
+        """The archive repeats a moment now and then (overlapping bins) with another value: the first one is
+        kept, so a repeated import changes nothing."""
         if t is None or v is None:
             return
+        key = (stype, ref, int(t.timestamp() * 1000))
+        if key in self.seen:
+            return
+        self.seen.add(key)
         self.series[(stype, ref, unit)].append([iso(t), v])
         self.n_points += 1
 
@@ -328,6 +347,27 @@ class Converter:
                 out.records.append(rec)
             yield out
 
+    def vitality(self, out: Out):
+        """Energy score per day; its sleeping heart rate is Samsung's resting heart rate."""
+        for row in self.a.rows(VITALITY):
+            d = _day(row.get("day_time", ""))
+            if d is None:
+                continue
+            start = datetime.combine(d, time.min).astimezone()
+            rid = f"daily:{d.isoformat()}"
+            shr = pos(row, "shr_value")
+            rec = self.record(VITALITY, "energy_score", row, start, None, {
+                "score": num(row, "total_score"), "sleeping_hr_bpm": shr,
+                "sleeping_hrv_ms": pos(row, "shrv_value")}, rid=rid)
+            if rec is not None and rec["values"]:
+                out.records.append(rec)
+            if shr is not None:
+                rhr = self.record(VITALITY, "resting_heart_rate", row, start, None,
+                                  {"bpm": shr, "basis": "sleeping_heart_rate"}, rid=rid)
+                if rhr is not None:
+                    out.records.append(rhr)
+            yield out
+
     def heart_rate(self, out: Out):
         for row in self.a.rows(HEART_RATE):
             tz, start, _ = self._times(row)
@@ -406,14 +446,9 @@ class Converter:
         for row in self.a.rows(STEP_TREND):
             if num(row, "source_type") != ALL_DEVICES:
                 continue
-            raw = row.get("day_time", "")
-            if raw.isdigit():
-                d = datetime.fromtimestamp(int(raw) / 1000, tz=timezone.utc).date()
-            else:
-                try:
-                    d = date.fromisoformat(raw[:10])
-                except ValueError:
-                    continue
+            d = _day(row.get("day_time", ""))
+            if d is None:
+                continue
             upd = row.get("update_time", "")
             if d not in days or upd >= days[d][0]:
                 days[d] = (upd, row)
@@ -457,6 +492,7 @@ class Converter:
         for s in sorted(self.a.streams):
             if "resting_heart_rate" in s:
                 steps.append((s, lambda out, s=s: self.resting_hr(out, s)))
+        steps.append((VITALITY, self.vitality))
         steps += [(HEART_RATE, self.heart_rate), (SPO2, self.spo2), (SKIN_TEMP, self.skin_temp),
                   (SLEEP, self.sleep), (EXERCISE, self.exercise), (STEP_TREND, self.steps),
                   (WEIGHT, self.weight), (BLOOD_PRESSURE, self.blood_pressure)]
@@ -464,7 +500,7 @@ class Converter:
 
 
 SUPPORTED = (STRESS, HRV, RESPIRATORY, HEART_RATE, SPO2, SKIN_TEMP, SLEEP, SLEEP_STAGE, EXERCISE, STEP_TREND,
-             WEIGHT, BLOOD_PRESSURE, DEVICE_PROFILE)
+             WEIGHT, BLOOD_PRESSURE, DEVICE_PROFILE, VITALITY)
 # what the user asked the archive for (PLAN S6): type -> Russian label
 KEY_TYPES = {"stress": "стресс", "heart_rate_variability": "HRV", "respiratory_rate": "частота дыхания",
              "resting_heart_rate": "пульс покоя"}

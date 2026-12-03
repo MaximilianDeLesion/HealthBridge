@@ -44,7 +44,7 @@ def write_json(root: Path, stream: str, name: str, payload) -> None:
     (folder / name).write_text(json.dumps(payload), encoding="utf-8")
 
 
-def make_export(parent: Path, *, resting: bool = True) -> Path:
+def make_export(parent: Path, *, resting: bool = True, vitality: bool = True) -> Path:
     root = parent / f"samsunghealth_test_{STAMP}"
     root.mkdir(parents=True)
     t = lambda h, m=0: utc(DAY + timedelta(hours=h, minutes=m))  # noqa: E731  (UTC time of local DAY h:m)
@@ -83,6 +83,11 @@ def make_export(parent: Path, *, resting: bool = True) -> Path:
         write_csv(root, "com.samsung.health.resting_heart_rate",
                   ["resting_heart_rate", "start_time", "time_offset", "datauuid"],
                   [[55, fmt(t(7)), OFFSET, "rhr1"]], prefix="com.samsung.health.resting_heart_rate.")
+
+    if vitality:  # Energy score of the day; its sleeping heart rate is the resting heart rate
+        write_csv(root, "com.samsung.shealth.vitality_score",
+                  ["total_score", "shr_value", "shrv_value", "day_time", "create_time", "datauuid"],
+                  [[75.0, 52.0, 45.0, fmt(DAY), fmt(DAY + timedelta(hours=8)), "v1"]])
 
     # heart rate: a spot reading at 08:00 local and a record of three minute bins 09:00-09:03 local whose own
     # summary value (999) must be ignored
