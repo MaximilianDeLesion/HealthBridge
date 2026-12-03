@@ -304,3 +304,66 @@ Samsung Health Data SDK — основной источник (итог проб
 придёт снова, отметка снимается (запись восстановлена). Окончательно удаляет только команда
 `healthbridge purge-deleted` — сама она не запускается. Точки рядов без `ref` (пульс, SpO2, температура кожи)
 по удалениям не скрываются.
+
+## Источник `samsung_export` (добавлено в S6)
+Архив Samsung Health «Загрузить личные данные» (ТЗ A-5): типы, которых нет ни в SDK, ни в Health Connect (стресс, HRV,
+частота дыхания, пульс покоя), и история старше первой синхронизации SDK. Архив разбирает ПК, а не телефон:
+`healthbridge import-export <папка или zip>`. Записи проходят те же проверки и те же ключи, что пакет
+`POST /v1/records`, но идут в хранилище напрямую, без HTTP. Телефон и формат пакета не меняются.
+
+### Архив
+- Папка `samsunghealth_<имя>_<ГГГГММДДччммсс>` (или zip с ней): по CSV на поток
+  `<поток>.<ГГГГММДДччммсс>.csv` и `jsons/<поток>/<первый символ имени>/<имя>.json` с рядами записей.
+  Поток берётся по точному имени: `com.samsung.shealth.exercise` не совпадает с `com.samsung.shealth.exercise.weather`.
+- CSV: первая строка — служебная (`<поток>,<число>,<число>`), вторая — заголовок, строки кончаются лишней запятой,
+  в начале файла может быть BOM. Префикс колонок (`com.samsung.health.heart_rate.start_time`) отбрасывается,
+  если короткое имя в файле одно.
+- Время в CSV (`ГГГГ-ММ-ДД чч:мм:сс.ммм`) — UTC; колонка `time_offset` (`UTC+0300`) даёт смещение места записи.
+  В JSON-рядах время — миллисекунды эпохи (`start_time` или `time`). Импорт пишет время ISO 8601 со смещением
+  `time_offset` строки (нет колонки — смещение ПК на эту дату).
+- Ряд записи (`binning_data`) — JSON-массив объектов (или объект, в котором такой массив), один объект на интервал.
+
+### Ключи и общие поля
+- `id` — `datauuid` строки. Если его нет — `<поток>@<start в мс>`. Суточные шаги: `daily:ГГГГ-ММ-ДД`, как у SDK.
+- Точки рядов из `binning_data`: `ref` = `id` записи. Точки без записи-родителя (пульс, SpO2): `ref` пустой.
+- `device` — имя устройства из `com.samsung.health.device_profile` по `deviceuuid` (`name`, иначе `model`);
+  не нашлось — поля нет. `origin_app` — `pkg_name`. `raw` не заполняется.
+- Повторный импорт того же или более нового архива не создаёт дублей: ключи те же, изменённое содержимое
+  обновляет запись (`accepted`), то же — `duplicates`. Удалений и сверки `present` импорт не делает.
+
+### Потоки и типы
+| Поток архива | `type` | Вид | Поля `values` |
+|---|---|---|---|
+| `com.samsung.shealth.stress` | `stress` | запись за интервал | `score`, `score_min`, `score_max` (шкала Samsung 0–100) |
+| то же, `binning_data` | `stress_bins` | ряд, `ref` = `id`, `unit` = `score` | точки `[время, score]` |
+| `com.samsung.health.hrv` | `heart_rate_variability` | запись за интервал | `rmssd_ms`, `sdnn_ms` (средние по интервалам ряда), `bins` |
+| то же, `binning_data` | `hrv_rmssd`, `hrv_sdnn` | ряды, `ref` = `id`, `unit` = `ms` | точки по 30 с |
+| `com.samsung.health.respiratory_rate` | `respiratory_rate` | запись за интервал | `avg_breaths_per_min`, `lower_breaths_per_min`, `upper_breaths_per_min` |
+| то же, `binning_data` | `respiratory_rate_bins` | ряд, `ref` = `id`, `unit` = `breaths_per_min` | точки `[время, вдохов в минуту]` |
+| поток с `resting_heart_rate` в имени | `resting_heart_rate` | мгновенная запись | `bpm` |
+| `com.samsung.shealth.tracker.heart_rate` | `heart_rate` | ряд, `bpm` | точечные замеры и минутные интервалы `binning_data` |
+| `com.samsung.shealth.tracker.oxygen_saturation` | `oxygen_saturation` | ряд, `pct` | `spo2` |
+| `com.samsung.health.skin_temperature` | `skin_temperature` | ряд, `c` | `mean` интервалов (нет ряда — значение строки) |
+| `com.samsung.shealth.sleep` + `com.samsung.health.sleep_stage` | `sleep_session` | запись | `duration_s`, `awake_s`, `light_s`, `deep_s`, `rem_s`, `sleep_score`, `stages` (стадии 40001–40004 → `awake`/`light`/`deep`/`rem`) |
+| `com.samsung.shealth.exercise` | `exercise_session` | запись | `sport`, `exercise_type` (код Samsung), `duration_s`, `distance_m`, `energy_kcal`, `avg_hr_bpm`, `max_hr_bpm`, `min_hr_bpm`, `avg_speed_m_s`, `max_speed_m_s`, `altitude_gain_m`, `altitude_loss_m`, `vo2max_ml_kg_min` |
+| `com.samsung.shealth.step_daily_trend` (`source_type` = −2, все устройства) | `steps` | запись за день | `count`, `distance_m`, `energy_kcal` |
+| `com.samsung.health.weight` | `body_composition` | мгновенная запись | `weight_kg`, `height_cm`, `body_fat_pct`, `body_fat_mass_kg`, `skeletal_muscle_mass_kg`, `muscle_mass_kg`, `fat_free_mass_kg`, `total_body_water_kg`, `bmr_kcal` |
+| `com.samsung.shealth.blood_pressure` | `blood_pressure` | мгновенная запись | `systolic_mmhg`, `diastolic_mmhg`, `mean_mmhg`, `pulse_bpm` |
+
+Остальные потоки не импортируются; `healthbridge import-export <путь> --list` показывает все потоки архива
+(имя, строк, колонки — без значений). Отрезков плавания в архиве нет — их даёт SDK.
+
+### Приоритет SDK (дедупликация с `samsung_sdk`)
+- Данные SDK точнее (отрезки, свежие правки), поэтому архив их не перекрывает. Фильтр — при чтении, хранилище
+  ничего не удаляет (как для копий Health Connect).
+- Для каждого `type` граница — самое раннее `start` живых записей `samsung_sdk` этого типа (для рядов — самая
+  ранняя точка ряда SDK). Записи и точки `samsung_export` с временем не раньше границы MCP не показывает.
+  До границы SDK этого типа ничего не прислал — там показывается архив. Нет SDK-данных типа — архив целиком.
+- Суммы за день (`steps`, `distance`, `active_calories_burned`) — из одного источника на день:
+  `samsung_sdk`, иначе `samsung_export`, иначе остальные.
+- Записи `health_connect` фильтр не трогает (правило «по origin» выше остаётся прежним).
+
+### Журнал
+Каждый импорт пишет в журнал приёмника (`/v1/log`) строку шага `import`, код `import_ok` (или `import_failed`):
+потоки, счётчики по типам, `device_id` = `samsung_export`. Значений здоровья, имён файлов с данными и дат нет.
+Импорт не создаёт `batch_id`: «последний пакет» телефона и время синхронизации от него не меняются.
