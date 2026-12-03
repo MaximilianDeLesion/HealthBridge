@@ -1,9 +1,11 @@
-"""MCP server (stdio) for Claude Desktop. Read-only: no tool writes or deletes data (TZ S-5)."""
+"""MCP server for Claude: stdio (Claude Desktop, local services) and Streamable HTTP (mcp_http.py, S10).
+Read-only: no tool writes or deletes health data (TZ S-5)."""
 
 import functools
 import inspect
 import json
-from typing import Annotated, Literal
+from collections.abc import Callable
+from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
@@ -49,11 +51,19 @@ def _dump(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
-def build_server(settings: Settings | None = None) -> MCPServer:
+def build_server(settings: Settings | None = None, *, on_call: Callable[[str], None] | None = None,
+                 **server_kwargs: Any) -> MCPServer:
+    """on_call(tool) runs before each tool (the HTTP server journals the call); server_kwargs go to MCPServer
+    (auth settings and the OAuth provider for Streamable HTTP)."""
     settings = settings or load_settings()
-    server = MCPServer(name="healthbridge", version=__version__, instructions=INSTRUCTIONS)
+    server = MCPServer(name="healthbridge", version=__version__, instructions=INSTRUCTIONS, **server_kwargs)
 
     def run(fn_name: str, *args) -> str:
+        if on_call is not None:
+            try:
+                on_call(fn_name)
+            except Exception:  # noqa: BLE001 — the journal must never break an answer
+                pass
         try:
             settings.mcp_state_path.write_text(_dump({"last_call_at": now_iso(), "tool": fn_name}), encoding="utf-8")
         except OSError:

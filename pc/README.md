@@ -71,6 +71,11 @@ powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 uninstall-autostart
 | `uv run healthbridge install-claude` | прописать MCP-сервер в конфиг Claude Desktop (с резервной копией; `--dry-run` — только показать) |
 | `uv run healthbridge mcp` | MCP-сервер по stdio; его запускает Claude Desktop, вручную не нужен |
 
+Сервер на VPS (режим `server` в `config.json`, подробно — [docs/SERVER.md](../docs/SERVER.md)): `mcp-http` — тот же MCP
+по Streamable HTTP с OAuth для коннектора Claude; `set-owner-password` — пароль входа; `mcp-tokens [--revoke-all]` —
+токены Claude; `import-db <копия healthbridge.db с ПК>` — перенос истории (повтор безопасен); `pair` печатает QR
+с адресом сервера (`m=server`).
+
 После `install-claude` перезапустите Claude Desktop полностью (через значок в трее).
 При первом запуске приёмника Windows спросит про брандмауэр — разрешите доступ в **частных** сетях.
 

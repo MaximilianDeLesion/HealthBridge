@@ -1,5 +1,5 @@
-"""Command line: healthbridge receiver | tray | mcp | pair | devices | revoke | purge-deleted | import-export |
-install-claude."""
+"""Command line: healthbridge receiver | tray | mcp | mcp-http | pair | devices | revoke | purge-deleted |
+import-export | import-db | install-claude | set-owner-password | mcp-tokens."""
 
 from __future__ import annotations
 
@@ -31,7 +31,11 @@ def cmd_receiver(args) -> int:
 def cmd_tray(args) -> int:
     from healthbridge import tray
 
-    return tray.run(load_settings())
+    settings = load_settings()
+    if settings.server_mode:
+        print("Режим server: трея нет, приёмник запускает systemd (healthbridge receiver).", file=sys.stderr)
+        return 2
+    return tray.run(settings)
 
 
 def cmd_mcp(args) -> int:
@@ -44,10 +48,81 @@ def pair_uri(host: str, port: int, fp: str, key: str, name: str) -> str:
     return f"healthbridge://pair?h={host}&p={port}&fp={fp}&k={key}&n={quote(name, safe='')}"
 
 
+def check_server_url(url: str | None) -> str:
+    """https://<DNS name> without port, path or query (PROTOCOL.md, «QR-код сопряжения с сервером»)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    if not url:
+        raise ValueError("public_url is not set: add \"public_url\": \"https://<host>\" to config.json or pass --url")
+    u = urlsplit(url.strip().rstrip("/"))
+    if u.scheme != "https":
+        raise ValueError("server address must start with https://")
+    if u.port is not None or u.path or u.query or u.fragment or u.username or not u.hostname:
+        raise ValueError("server address is https://<host> only: no port, path or query")
+    try:
+        ipaddress.ip_address(u.hostname)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("server address must be a DNS name, not an IP (the certificate is issued for a name)")
+    if "." not in u.hostname:
+        raise ValueError("server address must be a full DNS name")
+    return f"https://{u.hostname.lower()}"
+
+
+def server_pair_uri(url: str, key: str, name: str) -> str:
+    return f"healthbridge://pair?u={quote(url, safe='')}&k={key}&n={quote(name, safe='')}&m=server"
+
+
+def _wait_paired(conn, key: str) -> int:
+    print("Жду сопряжения... (Ctrl+C — выйти)")
+    deadline = time.time() + 5 * 60
+    try:
+        while time.time() < deadline:
+            device_id = auth.pair_key_used(conn, key)
+            if device_id:
+                row = conn.execute("SELECT name FROM devices WHERE device_id=?", (device_id,)).fetchone()
+                print(f"Сопряжено: {row['name'] if row else '?'} ({device_id})")
+                return 0
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return 130
+    print("Ключ истёк. Запустите healthbridge pair ещё раз.")
+    return 1
+
+
+def cmd_pair_server(args, settings) -> int:
+    import segno
+
+    try:
+        url = check_server_url(args.url or settings.public_url)
+    except ValueError as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        return 2
+    ensure_home(settings.home)
+    conn = connect_rw(settings.db_path)
+    key = auth.new_pair_key(conn)
+    uri = server_pair_uri(url, key, settings.name)
+    if args.json:
+        print(json.dumps({"uri": uri, "url": url, "pair_key": key, "mode": "server"}))
+        return 0
+    if not args.no_qr:
+        segno.make(uri, error="m").terminal(compact=True)
+    print(f"Сервер:    {url}")
+    print(f"Ключ:      {key}   (действует 5 минут, один раз)")
+    print("На телефоне: Настройки → Подключение → Сервер → «Сканировать QR» (или ввести адрес и ключ вручную).")
+    if args.no_wait:
+        return 0
+    return _wait_paired(conn, key)
+
+
 def cmd_pair(args) -> int:
     import segno
 
     settings = load_settings()
+    if settings.server_mode or args.url:
+        return cmd_pair_server(args, settings)
     ensure_home(settings.home)
     fp = tls.ensure(settings.tls_dir, settings.name, netutil.lan_ipv4s())
     host = args.host or netutil.primary_lan_ip() or "127.0.0.1"
@@ -77,20 +152,7 @@ def cmd_pair(args) -> int:
     print("Сверьте отпечаток с тем, что показывает телефон. Приёмник (healthbridge receiver) должен быть запущен.")
     if args.no_wait:
         return 0
-    print("Жду сопряжения... (Ctrl+C — выйти)")
-    deadline = time.time() + 5 * 60
-    try:
-        while time.time() < deadline:
-            device_id = auth.pair_key_used(conn, key)
-            if device_id:
-                row = conn.execute("SELECT name FROM devices WHERE device_id=?", (device_id,)).fetchone()
-                print(f"Сопряжено: {row['name'] if row else '?'} ({device_id})")
-                return 0
-            time.sleep(1)
-    except KeyboardInterrupt:
-        return 130
-    print("Ключ истёк. Запустите healthbridge pair ещё раз.")
-    return 1
+    return _wait_paired(conn, key)
 
 
 def cmd_devices(args) -> int:
@@ -201,6 +263,85 @@ def cmd_import_export(args) -> int:
     return 0
 
 
+def cmd_mcp_http(args) -> int:
+    from healthbridge import mcp_http
+
+    return mcp_http.run(load_settings(), args.host, args.port)
+
+
+def cmd_set_owner_password(args) -> int:
+    import getpass
+
+    from healthbridge import oauth
+
+    settings = load_settings()
+    ensure_home(settings.home)
+    if args.stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        try:
+            password = getpass.getpass("Новый пароль владельца: ")
+            if getpass.getpass("Ещё раз: ") != password:
+                print("Пароли не совпадают.", file=sys.stderr)
+                return 1
+        except (EOFError, KeyboardInterrupt):
+            return 1
+    if len(password) < oauth.MIN_PASSWORD_LEN:
+        print(f"Пароль короче {oauth.MIN_PASSWORD_LEN} символов.", file=sys.stderr)
+        return 1
+    store = oauth.Store(settings.oauth_db_path)
+    revoked = store.set_owner_password(password)
+    print("Пароль владельца задан." + (f" Отозвано токенов: {revoked} — Claude попросит войти заново." if revoked else ""))
+    print("Если mcp-http уже запущен, перезапускать его не нужно.")
+    return 0
+
+
+def cmd_mcp_tokens(args) -> int:
+    from healthbridge import oauth
+
+    settings = load_settings()
+    ensure_home(settings.home)
+    store = oauth.Store(settings.oauth_db_path)
+    if args.revoke_all:
+        n = store.revoke_all()
+        print(f"Отозвано токенов: {n}. Клиентам (Claude) нужно войти заново.")
+        return 0
+    info = store.summary()
+    print(f"Пароль владельца: {'задан' if info['owner_password'] else 'НЕ ЗАДАН (healthbridge set-owner-password)'}")
+    if not info["clients"]:
+        print("Зарегистрированных клиентов нет.")
+    for c in info["clients"]:
+        print(f"{c['client_id']}  {c['client_name'] or '-'}  зарегистрирован {c['created_at']}  "
+              f"действующих токенов: {c['active_tokens']}  последний вход {c['last_login_at'] or '-'}")
+    return 0
+
+
+def cmd_import_db(args) -> int:
+    from pathlib import Path
+
+    from healthbridge import import_db
+
+    settings = load_settings()
+    ensure_home(settings.home)
+    try:
+        res = import_db.run(settings, Path(args.path).expanduser(), dry_run=args.dry_run)
+    except import_db.ImportDbError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    print(f"Перенос истории из {args.path}" + (" — пробный прогон, ничего не сохранено" if args.dry_run else ""))
+    print("Записи по типам (новые / обновлены / уже были):")
+    for t, c in res["records"].items():
+        print(f"  {t}: {c['new']} / {c['updated']} / {c['same']}")
+    print("Точки рядов по типам (новые / уже были):")
+    for t, c in res["series"].items():
+        print(f"  {t}: {c['new']} / {c['same']}")
+    print(f"Тренировок перенесено: {res['workouts']}")
+    return 0
+
+
 def cmd_install_claude(args) -> int:
     from healthbridge import install_claude as ic
 
@@ -246,8 +387,28 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("mcp", help="MCP-сервер по stdio (запускает Claude Desktop)")
     m.set_defaults(fn=cmd_mcp)
 
+    mh = sub.add_parser("mcp-http", help="MCP-сервер по Streamable HTTP с OAuth (режим server, за прокси)")
+    mh.add_argument("--host", help="адрес для прослушивания (по умолчанию 127.0.0.1)")
+    mh.add_argument("--port", type=int, help="порт (по умолчанию 8766)")
+    mh.set_defaults(fn=cmd_mcp_http)
+
+    sp = sub.add_parser("set-owner-password", help="задать пароль владельца для входа Claude в удалённый MCP")
+    sp.add_argument("--stdin", action="store_true", help="прочитать пароль из первой строки stdin (для скриптов)")
+    sp.set_defaults(fn=cmd_set_owner_password)
+
+    mt = sub.add_parser("mcp-tokens", help="клиенты удалённого MCP и их токены; --revoke-all — отозвать все")
+    mt.add_argument("--revoke-all", action="store_true", help="отозвать все токены (Claude попросит войти заново)")
+    mt.set_defaults(fn=cmd_mcp_tokens)
+
+    idb = sub.add_parser("import-db", help="перенести историю из копии базы ПК (healthbridge.db), повтор безопасен")
+    idb.add_argument("path", help="путь к копии healthbridge.db с ПК")
+    idb.add_argument("--dry-run", action="store_true", help="посчитать, ничего не сохранять")
+    idb.add_argument("--json", action="store_true", help="вывести итог JSON-строкой")
+    idb.set_defaults(fn=cmd_import_db)
+
     pa = sub.add_parser("pair", help="показать QR-код и одноразовый ключ сопряжения")
     pa.add_argument("--host", help="адрес ПК для телефона (по умолчанию — LAN-адрес)")
+    pa.add_argument("--url", help="сопряжение с сервером: https://<host> (по умолчанию public_url в режиме server)")
     pa.add_argument("--port", type=int)
     pa.add_argument("--no-wait", action="store_true", help="не ждать сопряжения")
     pa.add_argument("--no-qr", action="store_true", help="не рисовать QR-код")

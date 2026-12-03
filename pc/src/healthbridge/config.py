@@ -11,14 +11,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULTS: dict = {
+    "mode": "pc",  # "pc" (home LAN, TLS + pinning, mDNS, tray) or "server" (VPS behind a proxy, S10)
+    "public_url": None,  # server mode: https://<host> — the address in the pairing QR and the OAuth issuer
     "port": 8765,
-    "bind": "0.0.0.0",
+    "bind": None,  # None: 0.0.0.0 on the PC, 127.0.0.1 in server mode
     "name": None,  # PC name shown to the phone; default: hostname
     "mdns": True,  # announce _healthbridge._tcp (TZ P-2)
     "max_records": 500,
     "max_points": 20000,
     "max_body_bytes": 16 * 1024 * 1024,  # on the wire
     "max_decoded_bytes": 64 * 1024 * 1024,  # after gunzip
+    "mcp_http": {  # healthbridge mcp-http (server mode): Streamable HTTP + OAuth behind the proxy
+        "bind": "127.0.0.1",
+        "port": 8766,
+    },
     "mcp": {
         "max_items": 200,
         "allowed_types": None,  # None = all types
@@ -78,6 +84,30 @@ class Settings:
     @property
     def log_dir(self) -> Path:
         return self.home / "logs"
+
+    @property
+    def oauth_db_path(self) -> Path:
+        return self.home / "mcp_oauth.db"
+
+    @property
+    def server_mode(self) -> bool:
+        return self.data.get("mode") == "server"
+
+    @property
+    def mode(self) -> str:
+        return "server" if self.server_mode else "pc"
+
+    @property
+    def bind(self) -> str:
+        b = self.data.get("bind")
+        if b:
+            return b
+        return "127.0.0.1" if self.server_mode else "0.0.0.0"
+
+    @property
+    def public_url(self) -> str | None:
+        u = self.data.get("public_url")
+        return u.rstrip("/") if isinstance(u, str) and u.strip() else None
 
     @property
     def port(self) -> int:

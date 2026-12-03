@@ -28,9 +28,21 @@ DRAIN_LIMIT = 256 * 1024 * 1024  # beyond this the connection is just closed
 
 
 class HttpError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, retry_after: int | None = None):
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
+
+
+LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+def forwarded_ip(peer: str, xff: str | None) -> str:
+    """Client address: the rightmost X-Forwarded-For entry (set by our proxy), only for loopback peers."""
+    if peer in LOOPBACK and xff:
+        last = xff.split(",")[-1].strip()
+        if last:
+            return last[:64]
+    return peer
 
 
 def read_mcp_state(settings: Settings) -> dict:
@@ -72,12 +84,18 @@ def status_payload(conn, settings: Settings, device_id: str | None = None) -> di
         size = settings.db_path.stat().st_size
     except OSError:
         size = None
+    if settings.server_mode:
+        from healthbridge.oauth import owner_password_set
+
+        installed = owner_password_set(settings)
+    else:
+        installed = mcp_installed()
     out = {
-        "receiver": "ok", "version": __version__, "proto": PROTO, "name": settings.name,
+        "receiver": "ok", "version": __version__, "proto": PROTO, "name": settings.name, "mode": settings.mode,
         "last_receive_at": None, "last_mcp_call_at": mcp_state.get("last_call_at"),
         "counts": {}, "db_records": 0,
         "db": {"ok": True, "error": None, "size_bytes": size},
-        "mcp": {"installed": mcp_installed(), "last_call_at": mcp_state.get("last_call_at"),
+        "mcp": {"installed": installed, "last_call_at": mcp_state.get("last_call_at"),
                 "last_tool": mcp_state.get("tool")},
         "last_batch": None, "problems_24h": 0, "last_problem": None,
     }
@@ -121,20 +139,29 @@ class Handler(BaseHTTPRequestHandler):
         text = fmt % args
         # An idle keep-alive connection of the phone closed by our timeout is normal, not an error.
         level = logging.DEBUG if text.startswith("Request timed out") else logging.INFO
-        logger.log(level, "%s %s", self.client_address[0], text)
+        logger.log(level, "%s %s", self.client_ip(), text)
 
-    def _send(self, status: int, payload: dict) -> None:
+    def client_ip(self) -> str:
+        peer = self.client_address[0]
+        if not self.server.settings.server_mode:
+            return peer
+        return forwarded_ip(peer, self.headers.get("X-Forwarded-For") if hasattr(self, "headers") else None)
+
+    def _send(self, status: int, payload: dict, headers: dict | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
     def _error(self, e: HttpError) -> None:
         if self.command == "POST" and not getattr(self, "_body_read", True):
             self._skip_body()
-        self._send(e.status, {"error": e.code, "message": e.message})
+        headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
+        self._send(e.status, {"error": e.code, "message": e.message}, headers)
 
     def _token(self) -> str | None:
         h = self.headers.get("Authorization", "")
@@ -147,6 +174,9 @@ class Handler(BaseHTTPRequestHandler):
             device_id = auth.device_for_token(self.server.db, self._token())
             if device_id is None:
                 log(self.server.db, "auth", "warn", "unauthorized", f"{self.command} {self._path}")
+                limits = self.server.limits
+                if limits is not None and limits.bad_tokens.fail(self.client_ip()):
+                    log(self.server.db, "auth", "warn", "rate_limited", f"bad tokens from {self.client_ip()}: blocked")
                 raise HttpError(401, "unauthorized", "missing, invalid or revoked device token")
             auth.touch(self.server.db, device_id)
         return device_id
@@ -243,7 +273,12 @@ class Handler(BaseHTTPRequestHandler):
         self._path = urlsplit(self.path).path
         self._body_read = method != "POST"
         try:
-            client_ip = self.client_address[0]
+            client_ip = self.client_ip()
+            limits = self.server.limits
+            if limits is not None:
+                wait = limits.bad_tokens.blocked(client_ip)
+                if wait:
+                    raise HttpError(429, "rate_limited", "too many invalid tokens from this address", wait)
             if not self.server.client_allowed(client_ip):
                 with self.server.db_lock:
                     log(self.server.db, "connect", "warn", "forbidden_network", "client outside local subnets")
@@ -289,9 +324,17 @@ class Handler(BaseHTTPRequestHandler):
                 auth.touch(self.server.db, device_id)  # the phone is in touch even when it has nothing to send
         paired = device_id is not None
         self._send(200, {"proto": PROTO, "server": "healthbridge", "version": __version__,
-                         "name": self.server.settings.name, "paired": paired, "features": list(FEATURES)})
+                         "name": self.server.settings.name, "paired": paired, "features": list(FEATURES),
+                         "mode": self.server.settings.mode})
 
     def pair(self) -> None:
+        limits = self.server.limits
+        if limits is not None:
+            wait = limits.pair_attempt(self.client_ip())
+            if wait:
+                with self.server.db_lock:
+                    log(self.server.db, "pair", "warn", "rate_limited", f"pairing attempts from {self.client_ip()}")
+                raise HttpError(429, "rate_limited", "too many pairing attempts, try later", wait)
         body = self._read_json()
         if not isinstance(body, dict):
             raise HttpError(422, "schema", "body must be a JSON object")
@@ -367,15 +410,25 @@ class ReceiverServer(ThreadingHTTPServer):
 
     def __init__(self, settings: Settings, host: str, port: int, networks=None):
         self.settings = settings
+        if settings.server_mode and host not in LOOPBACK and host != "localhost":
+            raise ValueError(f"server mode listens on loopback only (behind the proxy), not {host}")
         self.db = connect_rw(settings.db_path)
         self.db_lock = threading.Lock()
         self._networks = networks
         self._networks_at = -1e9
         self._cached_nets: list = []
-        self.ssl_context = tls.server_context(settings.tls_dir)
+        # Server mode: plain HTTP on 127.0.0.1, TLS is terminated by the proxy (PROTOCOL.md, «Сервер на VPS»).
+        self.ssl_context = None if settings.server_mode else tls.server_context(settings.tls_dir)
+        self.limits = None
+        if settings.server_mode:
+            from healthbridge.ratelimit import ServerLimits
+
+            self.limits = ServerLimits()
         super().__init__((host, port), Handler)
 
     def client_allowed(self, ip: str) -> bool:
+        if self.settings.server_mode:
+            return True
         nets = self._networks
         if nets is None:
             if time.monotonic() - self._networks_at > 30:
@@ -387,6 +440,9 @@ class ReceiverServer(ThreadingHTTPServer):
     def finish_request(self, request, client_address):
         # TLS handshake happens here, in the per-connection thread.
         request.settimeout(30)
+        if self.ssl_context is None:
+            self.RequestHandlerClass(request, client_address, self)
+            return
         try:
             tls_sock = self.ssl_context.wrap_socket(request, server_side=True)
         except (OSError, ValueError) as exc:
@@ -414,10 +470,10 @@ class ReceiverServer(ThreadingHTTPServer):
         self.db.close()
 
 
-def setup_logging(settings: Settings) -> None:
+def setup_logging(settings: Settings, filename: str = "receiver.log") -> None:
     settings.log_dir.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    fh = RotatingFileHandler(settings.log_dir / "receiver.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    fh = RotatingFileHandler(settings.log_dir / filename, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     handlers: list[logging.Handler] = [fh]
     if sys.stderr is not None:  # pythonw (tray, autostart) has no console
@@ -437,8 +493,9 @@ def write_state(settings: Settings, host: str, port: int) -> None:
 def make_server(settings: Settings, host: str | None = None, port: int | None = None,
                 networks=None) -> ReceiverServer:
     ensure_home(settings.home)
-    tls.ensure(settings.tls_dir, settings.name, netutil.lan_ipv4s())
-    host = host if host is not None else settings.get("bind")
+    if not settings.server_mode:
+        tls.ensure(settings.tls_dir, settings.name, netutil.lan_ipv4s())
+    host = host if host is not None else settings.bind
     port = port if port is not None else settings.port
     return ReceiverServer(settings, host, port, networks=networks)
 
@@ -451,13 +508,18 @@ class Service:
         self.srv = make_server(settings, host, port)
         self.host, self.port = self.srv.server_address[:2]
         write_state(settings, self.host, self.port)
-        self.fp = tls.fingerprint((settings.tls_dir / tls.CERT_FILE).read_bytes())
+        server = settings.server_mode
+        self.fp = None if server else tls.fingerprint((settings.tls_dir / tls.CERT_FILE).read_bytes())
         with self.srv.db_lock:
-            log(self.srv.db, "start", "info", "receiver_started", f"port={self.port}")
-        logger.info("receiver %s listening on %s:%s, cert sha256 %s", __version__, self.host, self.port, self.fp)
-        logger.info("LAN addresses: %s", ", ".join(netutil.lan_ipv4s()) or "none")
+            log(self.srv.db, "start", "info", "receiver_started", f"port={self.port} mode={settings.mode}")
+        if server:
+            logger.info("receiver %s (server mode, HTTP behind the proxy) listening on %s:%s, public URL %s",
+                        __version__, self.host, self.port, settings.public_url or "not set")
+        else:
+            logger.info("receiver %s listening on %s:%s, cert sha256 %s", __version__, self.host, self.port, self.fp)
+            logger.info("LAN addresses: %s", ", ".join(netutil.lan_ipv4s()) or "none")
         self.announcer = None
-        if mdns and settings.data.get("mdns", True):
+        if mdns and not server and settings.data.get("mdns", True):
             from healthbridge.mdns import Announcer
 
             self.announcer = Announcer(settings.name, self.port, self.fp).start()
