@@ -38,6 +38,7 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.HbListCard
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbProgress
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbRow
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbScreen
+import io.github.maximiliandelesion.healthbridge.ui.theme.Panes
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbSwitch
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbType
 import io.github.maximiliandelesion.healthbridge.ui.theme.RowDivider
@@ -53,35 +54,22 @@ fun SyncScreen(sync: SyncUiState, actions: SyncActions, wide: Boolean, onCheckPc
         title = "Синхронизация",
         subtitle = if (sync.paired != null) "Телефон сопряжён с ПК" else "Телефон ещё не сопряжён с ПК",
         wide = wide,
+        panes = if (sync.paired == null) Panes(
+            left = { QrCard(sync, actions); MessageCard(sync); Busy(sync) },
+            right = { ManualCard(sync, actions) },
+        ) else Panes(
+            left = { PcCard(sync, onCheckPc, checking); MessageCard(sync); Busy(sync); QueueSection(sync); ActionsSection(sync, actions) },
+            right = { AutoSection(sync, actions); BackgroundSection(sync, actions) },
+        ),
     ) {
         if (sync.paired == null) {
-            if (wide) {
-                item(key = "panes") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) { QrCard(sync, actions); MessageCard(sync); Busy(sync) }
-                        Column(Modifier.weight(1f)) { ManualCard(sync, actions) }
-                    }
-                }
-            } else {
-                item(key = "qr") { QrCard(sync, actions) }
-                item(key = "msg") { MessageCard(sync) }
-                item(key = "busy") { Busy(sync) }
-                item(key = "manual") { ManualCard(sync, actions) }
-            }
+            item(key = "qr") { QrCard(sync, actions) }
+            item(key = "msg") { MessageCard(sync) }
+            item(key = "busy") { Busy(sync) }
+            item(key = "manual") { ManualCard(sync, actions) }
             return@HbScreen
         }
-        if (wide) {
-            item(key = "panes") {
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        PcCard(sync, onCheckPc, checking); MessageCard(sync); Busy(sync); QueueSection(sync); ActionsSection(sync, actions)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        AutoSection(sync, actions); BackgroundSection(sync, actions)
-                    }
-                }
-            }
-        } else {
+        run {
             item(key = "pc") { PcCard(sync, onCheckPc, checking) }
             item(key = "msg") { MessageCard(sync) }
             item(key = "busy") { Busy(sync) }

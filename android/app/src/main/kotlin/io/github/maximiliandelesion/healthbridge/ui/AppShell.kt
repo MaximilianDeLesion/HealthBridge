@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -131,9 +133,13 @@ private fun NavItem(t: Tab, on: Boolean, onClick: () -> Unit, modifier: Modifier
             Modifier.width(60.dp).height(32.dp).clip(RoundedCornerShape(16.dp)).background(if (on) c.accSoft else c.nav),
             contentAlignment = Alignment.Center,
         ) { Icon(t.icon, contentDescription = null, tint = if (on) c.accText else c.sub, modifier = Modifier.size(24.dp)) }
-        Text(
-            t.title, fontSize = 11.5.sp, maxLines = 1, textAlign = TextAlign.Center,
-            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) c.ink else c.sub,
+        BasicText(
+            t.title, maxLines = 1,
+            style = TextStyle(
+                fontSize = 12.sp, textAlign = TextAlign.Center,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) c.ink else c.sub,
+            ),
+            autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp, stepSize = 0.25.sp),
         )
     }
 }
@@ -150,11 +156,11 @@ private fun BottomBar(tab: Tab, onSelect: (Tab) -> Unit) {
 @Composable
 private fun NavRail(tab: Tab, onSelect: (Tab) -> Unit) {
     Column(
-        Modifier.fillMaxHeight().width(96.dp).background(Hb.colors.nav).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
+        Modifier.fillMaxHeight().width(100.dp).background(Hb.colors.nav).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
             .padding(top = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Tab.entries.forEach { NavItem(it, it == tab, { onSelect(it) }, Modifier.width(92.dp)) }
+        Tab.entries.forEach { NavItem(it, it == tab, { onSelect(it) }, Modifier.width(96.dp).padding(horizontal = 2.dp)) }
     }
 }

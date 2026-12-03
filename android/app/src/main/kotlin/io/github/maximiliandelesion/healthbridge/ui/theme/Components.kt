@@ -63,6 +63,16 @@ import androidx.compose.ui.unit.sp
 import io.github.maximiliandelesion.healthbridge.diag.StepStatus
 
 val CardShape = RoundedCornerShape(26.dp)
+
+/**
+ * Две колонки широкого экрана (раскрытый Fold): каждая прокручивается сама, чтобы короткая колонка
+ * не уезжала вверх вместе с длинной. [top] — строка над колонками (кнопки), не прокручивается.
+ */
+class Panes(
+    val left: @Composable ColumnScope.() -> Unit,
+    val right: @Composable ColumnScope.() -> Unit,
+    val top: (@Composable () -> Unit)? = null,
+)
 val TileShape = RoundedCornerShape(24.dp)
 
 /**
@@ -79,10 +89,15 @@ fun HbScreen(
     actions: @Composable RowScope.() -> Unit = {},
     heroAside: (@Composable () -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
-    content: LazyListScope.() -> Unit,
+    panes: Panes? = null,
+    content: LazyListScope.() -> Unit = {},
 ) {
     val c = Hb.colors
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    if (wide && panes != null) {
+        PanesLayout(title, subtitle, modifier, top, actions, heroAside, panes)
+        return
+    }
     val collapsed by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 160 } }
     Box(modifier.fillMaxSize().background(c.bg)) {
         LazyColumn(
@@ -124,6 +139,42 @@ fun HbScreen(
                 Text(title, style = HbType.title, color = c.ink, maxLines = 1, modifier = Modifier.alpha(shown))
             }
             actions()
+        }
+    }
+}
+
+@Composable
+private fun PanesLayout(
+    title: String,
+    subtitle: String?,
+    modifier: Modifier,
+    top: Dp,
+    actions: @Composable RowScope.() -> Unit,
+    heroAside: (@Composable () -> Unit)?,
+    panes: Panes,
+) {
+    val c = Hb.colors
+    Column(modifier.fillMaxSize().background(c.bg).padding(top = top)) {
+        // Широкий экран: заголовок, кнопки и значки в одной строке — места по высоте мало.
+        Row(
+            Modifier.fillMaxWidth().padding(start = 26.dp, end = 10.dp, top = 28.dp, bottom = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(title, style = HbType.hero, color = c.ink)
+                subtitle?.let { Text(it, style = HbType.body, color = c.sub) }
+            }
+            heroAside?.invoke()
+            Row(verticalAlignment = Alignment.CenterVertically) { actions() }
+        }
+        panes.top?.let { Box(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) { it() } }
+        Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            listOf(panes.left, panes.right).forEach { pane ->
+                LazyColumn(Modifier.weight(1f).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    item { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { pane() } }
+                }
+            }
         }
     }
 }

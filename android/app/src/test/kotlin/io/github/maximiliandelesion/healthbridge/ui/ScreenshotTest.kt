@@ -85,6 +85,9 @@ class ScreenshotTest(private val shot: Shot) {
                 Shot("fold-03-pairing", 840, 1000, false, Tab.SYNC, paired = false),
                 Shot("fold-04-debug", 840, 1500, false, Tab.DEBUG),
                 Shot("fold-05-settings", 840, 2300, false, Tab.SETTINGS),
+                // Реальная высота раскрытого Fold: колонки прокручиваются каждая сама.
+                Shot("fold-06-debug-screen", 840, 760, false, Tab.DEBUG),
+                Shot("fold-07-settings-screen", 840, 760, false, Tab.SETTINGS),
             )
             return (phone + fold).flatMap { s ->
                 listOf(s.copy(name = "${s.name}-light"), s.copy(name = "${s.name}-dark", dark = true))

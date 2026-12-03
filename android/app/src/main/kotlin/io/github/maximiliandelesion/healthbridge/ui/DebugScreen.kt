@@ -35,6 +35,7 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.HbListCard
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbProgress
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbRow
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbScreen
+import io.github.maximiliandelesion.healthbridge.ui.theme.Panes
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbType
 import io.github.maximiliandelesion.healthbridge.ui.theme.Note
 import io.github.maximiliandelesion.healthbridge.ui.theme.RowDivider
@@ -65,21 +66,16 @@ fun DebugScreen(state: DebugUiState, sync: SyncUiState, actions: DebugActions, w
         actions = {
             IconButton(onClick = actions.onCopyReport) { Icon(Sym.ContentCopy, contentDescription = "Скопировать отчёт отладки", tint = Hb.colors.ink) }
         },
+        panes = Panes(
+            top = { ChainButtons(state, sync, actions, busy, compact = true) },
+            left = { ChainPart(state, sync, steps, actions, busy, withButtons = false) },
+            right = {
+                Text("Журнал", style = HbType.title, color = Hb.colors.ink, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+                LogPart(state, actions)
+            },
+        ),
     ) {
-        if (wide) {
-            item(key = "buttons") { ChainButtons(state, sync, actions, busy, compact = true) }
-            item(key = "panes") {
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        ChainPart(state, sync, steps, actions, busy, withButtons = false)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("Журнал", style = HbType.title, color = Hb.colors.ink, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
-                        LogPart(state, actions)
-                    }
-                }
-            }
-        } else {
+        run {
             item(key = "seg") { Segmented(listOf("Цепочка", "Журнал"), tab, onTab) }
             item(key = if (tab == 0) "chain" else "log") {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -98,7 +94,6 @@ private fun ChainButtons(state: DebugUiState, sync: SyncUiState, actions: DebugA
             HbButton("Синхронизировать", actions.onSync, icon = Sym.Sync, enabled = !busy && paired)
             HbButton("Проверить ПК", actions.onCheck, icon = Sym.Lan, kind = BtnKind.TONAL, enabled = !busy && paired)
             HbButton("Пробный прогон", actions.onDryRun, icon = Sym.Science, kind = BtnKind.TONAL, enabled = !busy)
-            HbButton("Отчёт", actions.onCopyReport, icon = Sym.ContentCopy, kind = BtnKind.OUTLINE)
         }
         return
     }

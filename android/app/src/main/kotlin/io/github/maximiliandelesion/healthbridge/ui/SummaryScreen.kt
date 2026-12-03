@@ -36,6 +36,7 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.HbListCard
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbProgress
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbRow
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbScreen
+import io.github.maximiliandelesion.healthbridge.ui.theme.Panes
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbSwitch
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbType
 import io.github.maximiliandelesion.healthbridge.ui.theme.RowDivider
@@ -59,23 +60,20 @@ fun SummaryScreen(m: AppModel, wide: Boolean, onOpenSync: () -> Unit, onOpenType
         heroAside = if (wide && sync.paired != null) {
             { HbButton("Синхронизировать сейчас", m.debugActions.onSync, icon = Sym.Sync, enabled = !sync.busy && !m.debug.checking) }
         } else null,
+        panes = Panes(
+            left = {
+                StatusCard(m, onOpenSync, withButton = sync.paired == null)
+                MessageCard(sync)
+                AutoCard(m, onOpenSync)
+                SummaryText(sync.summary)
+            },
+            right = {
+                Tiles(m.debug.lastSync, columns = 2)
+                TypesRow(m, onOpenTypes)
+            },
+        ),
     ) {
-        if (wide) {
-            item(key = "panes") {
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        StatusCard(m, onOpenSync, withButton = sync.paired == null)
-                        MessageCard(sync)
-                        AutoCard(m, onOpenSync)
-                        SummaryText(sync.summary)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Tiles(m.debug.lastSync, columns = 2)
-                        TypesRow(m, onOpenTypes)
-                    }
-                }
-            }
-        } else {
+        run {
             item(key = "status") { StatusCard(m, onOpenSync, withButton = true) }
             item(key = "message") { MessageCard(sync) }
             item(key = "tiles") { Tiles(m.debug.lastSync, columns = 2) }

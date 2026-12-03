@@ -40,6 +40,7 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.HbListCard
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbProgress
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbRow
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbScreen
+import io.github.maximiliandelesion.healthbridge.ui.theme.Panes
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbType
 import io.github.maximiliandelesion.healthbridge.ui.theme.KeyValueBox
 import io.github.maximiliandelesion.healthbridge.ui.theme.Note
@@ -54,17 +55,11 @@ private val Grey = androidx.compose.ui.graphics.Color(0xFF6B6E78)
 @Composable
 fun SettingsScreen(m: AppModel, wide: Boolean, onOpenSources: () -> Unit) {
     var edit by rememberSaveable { mutableStateOf<String?>(null) }
-    HbScreen(title = "Настройки", subtitle = "Источники данных и параметры отправки", wide = wide) {
-        if (wide) {
-            item(key = "panes") {
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) { SettingsGroups(m, null) { edit = it } }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) { SourcesContent(m) }
-                }
-            }
-        } else {
-            item(key = "groups") { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { SettingsGroups(m, onOpenSources) { edit = it } } }
-        }
+    HbScreen(
+        title = "Настройки", subtitle = "Источники данных и параметры отправки", wide = wide,
+        panes = Panes(left = { SettingsGroups(m, null) { edit = it } }, right = { SourcesContent(m) }),
+    ) {
+        item(key = "groups") { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { SettingsGroups(m, onOpenSources) { edit = it } } }
     }
     edit?.let { which -> NumberDialog(m, which) { edit = null } }
 }
@@ -186,14 +181,15 @@ private fun SdkCard(m: AppModel) {
     HbCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             HbBadge(Sym.MonitorHeart, DataStyles.steps.color)
-            Column(Modifier.weight(1f)) {
+            // Метка статуса — под названием, чтобы длинное название не переносилось на узкой колонке Fold.
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Samsung Health Data SDK", style = HbType.item, color = c.ink)
                 Text(if (s.included) "SDK ${s.sdkVersion ?: "?"} · только чтение" else "Не включён в эту сборку", style = HbType.small, color = c.sub)
-            }
-            when (s.connection?.status) {
-                SdkConnectionStatus.CONNECTED -> StatusPill("Подключено", StepStatus.OK)
-                SdkConnectionStatus.ERROR -> StatusPill("Ошибка", StepStatus.ERROR)
-                else -> {}
+                when (s.connection?.status) {
+                    SdkConnectionStatus.CONNECTED -> StatusPill("Подключено", StepStatus.OK)
+                    SdkConnectionStatus.ERROR -> StatusPill("Ошибка", StepStatus.ERROR)
+                    else -> {}
+                }
             }
         }
         val rows = buildList {
@@ -276,11 +272,11 @@ private fun HcCard(m: AppModel) {
     HbCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             HbBadge(Sym.HealthAndSafety, DataStyles.water.color)
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Health Connect", style = HbType.item, color = c.ink)
                 Text("Только данные других приложений", style = HbType.small, color = c.sub)
+                StatusPill(hc.status.titleRu.replaceFirstChar { it.uppercase() }, if (hc.status == HcStatus.AVAILABLE) StepStatus.OK else StepStatus.WARN)
             }
-            StatusPill(hc.status.titleRu.replaceFirstChar { it.uppercase() }, if (hc.status == HcStatus.AVAILABLE) StepStatus.OK else StepStatus.WARN)
         }
         val rows = buildList {
             hc.packages.forEach { (pkg, ver) -> add(pkg to ver) }
