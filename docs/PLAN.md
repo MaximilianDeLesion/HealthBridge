@@ -87,15 +87,15 @@
 Контракт — docs/PROTOCOL.md, раздел «Сервер на VPS». VPS: Linux, бесплатное имя sslip.io, на корневом имени
 `<ip>.sslip.io` живёт Telegram-бот, HealthBridge — на поддомене `hb.<ip>.sslip.io`. IP и имя сервера в git не пишем.
 
-### S10a. Серверный режим ПК-части (pc/, сессия на этом ПК)
-- [ ] Режим `server` в config: приёмник на 127.0.0.1 без LAN-проверки, mDNS и трея; `X-Forwarded-For` от прокси;
+### S10a. Серверный режим ПК-части (pc/, сессия на этом ПК) — сделано 03.12.2026, проверено на ПК
+- [x] Режим `server` в config: приёмник на 127.0.0.1 без LAN-проверки, mDNS и трея; `X-Forwarded-For` от прокси;
       ограничения 429; `mode` в hello; `pair` печатает QR с `u=`/`m=server`
-- [ ] MCP по Streamable HTTP (`healthbridge mcp-http`) с OAuth 2.1 (PKCE, DCR, пароль владельца, белый список redirect),
+- [x] MCP по Streamable HTTP (`healthbridge mcp-http`) с OAuth 2.1 (PKCE, DCR, пароль владельца, белый список redirect),
       `set-owner-password`, `mcp-tokens --revoke-all`; журнал вызовов
-- [ ] `healthbridge import-db <старая.db>` — перенос истории с ПК (идемпотентно)
-- [ ] `deploy/`: systemd-юниты (receiver, mcp-http), пример Caddyfile с двумя именами (бот и hb), скрипт установки
+- [x] `healthbridge import-db <старая.db>` — перенос истории с ПК (идемпотентно)
+- [x] `deploy/`: systemd-юниты (receiver, mcp-http), пример Caddyfile с двумя именами (бот и hb), скрипт установки
       и резервного копирования (sqlite `.backup` раз в сутки), `docs/SERVER.md`
-- [ ] Тесты: режим server, 429, OAuth-поток (регистрация → authorize → token → вызов инструмента → refresh), import-db
+- [x] Тесты: режим server, 429, OAuth-поток (регистрация → authorize → token → вызов инструмента → refresh), import-db
 Готово, когда (ПК): `uv run pytest -q` зелёный; локально `mcp-http` за тестовым прокси проходит OAuth-поток
 и отвечает на `sync_status`; CI pc зелёный.
 
