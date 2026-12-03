@@ -38,7 +38,19 @@ data class DebugUiState(
     /** D-4: содержимое пакета пробного прогона — только по явному действию. */
     val previewShown: Boolean = false,
     val preview: List<String> = emptyList(),
+    /** Последняя синхронизация (не пробный прогон): что прочитано по типам — только счётчики. */
+    val lastSync: LastSync? = null,
 )
+
+/** Итог чтения последней синхронизации для «Сводки» (S9): из трассы, без значений здоровья. */
+data class LastSync(val atMs: Long, val types: List<TypeCount>)
+
+data class TypeCount(val key: String, val title: String, val records: Int, val points: Int, val error: String? = null)
+
+fun lastSyncOf(traces: List<SyncTrace>): LastSync? =
+    traces.filter { it.kind == "sync" && it.read != null }.maxByOrNull { it.atMs }?.let { t ->
+        LastSync(t.finishedMs ?: t.atMs, t.read!!.types.map { TypeCount(it.key, it.title, it.records, it.points, it.error) })
+    }
 
 /** Экран отладки (ТЗ, раздел 7): 10 шагов, плашка D-1, журнал D-2, «Проверить ПК» и отчёт D-3. */
 class DebugViewModel(app: Application) : AndroidViewModel(app) {
@@ -62,7 +74,9 @@ class DebugViewModel(app: Application) : AndroidViewModel(app) {
             traces = t
             val latest = t.maxByOrNull { it.atMs }
             val steps = ChainBuilder.build(e, latest)
-            _state.update { it.copy(steps = steps, banner = ChainBuilder.banner(steps, e, latest), preview = DiagStore.lastPreview) }
+            _state.update {
+                it.copy(steps = steps, banner = ChainBuilder.banner(steps, e, latest), preview = DiagStore.lastPreview, lastSync = lastSyncOf(t))
+            }
             refreshLog()
         }
     }

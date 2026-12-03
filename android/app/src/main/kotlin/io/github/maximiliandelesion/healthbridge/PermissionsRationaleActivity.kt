@@ -17,7 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.github.maximiliandelesion.healthbridge.ui.HealthBridgeTheme
+import io.github.maximiliandelesion.healthbridge.ui.theme.HealthBridgeTheme
 
 /**
  * Экран «Зачем приложению доступ» — Health Connect открывает его из диалога разрешений

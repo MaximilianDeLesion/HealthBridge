@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.HealthBridge" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Фон окна как у экранов (S9), чтобы при запуске не мелькал белый. -->
+    <style name="Theme.HealthBridge" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/hb_bg</item>
+    </style>
+    <color name="hb_bg">#F3F4F7</color>
 </resources>

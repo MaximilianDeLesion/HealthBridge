@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.HealthBridge" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/hb_bg</item>
+    </style>
+    <color name="hb_bg">#000000</color>
+</resources>

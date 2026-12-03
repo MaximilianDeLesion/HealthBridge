@@ -22,14 +22,15 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.github.maximiliandelesion.healthbridge.ui.CatalogActions
-import io.github.maximiliandelesion.healthbridge.ui.CatalogScreen
+import io.github.maximiliandelesion.healthbridge.ui.AppModel
+import io.github.maximiliandelesion.healthbridge.ui.HealthBridgeApp
 import io.github.maximiliandelesion.healthbridge.ui.CatalogViewModel
 import io.github.maximiliandelesion.healthbridge.diag.StepAction
 import io.github.maximiliandelesion.healthbridge.ui.DebugActions
 import io.github.maximiliandelesion.healthbridge.ui.DebugViewModel
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkHints
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkReportFormatter
-import io.github.maximiliandelesion.healthbridge.ui.HealthBridgeTheme
+import io.github.maximiliandelesion.healthbridge.ui.theme.HealthBridgeTheme
 import io.github.maximiliandelesion.healthbridge.ui.SdkProbeActions
 import io.github.maximiliandelesion.healthbridge.ui.SdkProbeViewModel
 import io.github.maximiliandelesion.healthbridge.ui.SyncActions
@@ -126,7 +127,9 @@ class MainActivity : ComponentActivity() {
             val sdkState by sdkViewModel.state.collectAsStateWithLifecycle()
             val syncState by syncViewModel.state.collectAsStateWithLifecycle()
             val debugState by debugViewModel.state.collectAsStateWithLifecycle()
-            HealthBridgeTheme { CatalogScreen(state, actions, sdkState, sdkActions, syncState, syncActions, debugState, debugActions) }
+            HealthBridgeTheme {
+                HealthBridgeApp(AppModel(state, actions, sdkState, sdkActions, syncState, syncActions, debugState, debugActions))
+            }
         }
     }
 
