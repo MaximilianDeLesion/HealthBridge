@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import socket
 import sqlite3
 from datetime import date, timedelta
@@ -22,6 +23,17 @@ DAY_MS = 86_400_000
 # when the SDK delivered the same type; daily sums take one source per day, the SDK first.
 SAMSUNG_ORIGINS = ("com.sec.android.app.shealth",)
 PREFERRED_SOURCE = "samsung_sdk"
+# PROTOCOL.md, «Приоритет SDK»: archive data of a type are hidden from the SDK's earliest data of that type on
+EXPORT_SOURCE = "samsung_export"
+SAFE_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-]{0,63}$")
+# (type, json field, day name, period name) averaged in the summaries
+AVERAGES = [
+    ("resting_heart_rate", "bpm", "resting_hr_bpm", "resting_hr_avg_bpm"),
+    ("energy_score", "score", "energy_score", "energy_score_avg"),
+    ("stress", "score", "stress_avg", "stress_avg"),
+    ("heart_rate_variability", "rmssd_ms", "hrv_rmssd_ms", "hrv_rmssd_avg_ms"),
+    ("respiratory_rate", "avg_breaths_per_min", "respiratory_rate_per_min", "respiratory_rate_avg_per_min"),
+]
 # metric -> candidate (type, field) pairs; for one source and day the first candidate with data wins
 DAILY_SUMS = {
     "steps": [("steps", "count")],
@@ -132,6 +144,22 @@ class Queries:
         # soft delete (PROTOCOL.md, «Удаления и сверка»); a v1 store without the column has nothing deleted
         self._live = "deleted_ms IS NULL" if has_column(conn, "records", "deleted_ms") else "1=1"
         self._live_s = "deleted_ms IS NULL" if has_column(conn, "series", "deleted_ms") else "1=1"
+        self._export_rec = self._export_filter("records", "start_ms", self._live)
+        self._live_s = self._live_s + self._export_filter("series", "t_ms", self._live_s).replace("{a}", "")
+
+    def _export_filter(self, table: str, tcol: str, live: str, alias: str = "") -> str:
+        """SQL that hides samsung_export rows of a type from the SDK's earliest live row of that type on.
+        Types match TYPE_RE on ingest; checked again before they go into the SQL text."""
+        if self.conn.execute(f"SELECT 1 FROM {table} WHERE source = ? LIMIT 1", (EXPORT_SOURCE,)).fetchone() is None:
+            return ""
+        cuts = [(r[0], int(r[1])) for r in self.conn.execute(
+            f"SELECT type, MIN({tcol}) FROM {table} WHERE source = ? AND {live} GROUP BY type", (PREFERRED_SOURCE,))
+            if r[1] is not None and SAFE_TYPE.match(r[0])]
+        if not cuts:
+            return ""
+        a = "{a}"
+        ors = " OR ".join(f"({a}type = '{t}' AND {a}{tcol} >= {ms})" for t, ms in cuts)
+        return f" AND NOT ({a}source = '{EXPORT_SOURCE}' AND ({ors}))"
 
     # --- helpers ----------------------------------------------------------------------------------
     def allowed(self, t: str) -> bool:
@@ -171,6 +199,7 @@ class Queries:
                 "SELECT DISTINCT type FROM records WHERE source = ?", (PREFERRED_SOURCE,))]
         a = f"{alias}." if alias else ""
         live = f"{a}{self._live}" if self._live != "1=1" else "1=1"
+        live += self._export_rec.replace("{a}", a)
         if not self._sdk_types:
             return live, []
         o = ",".join("?" * len(SAMSUNG_ORIGINS))
@@ -403,11 +432,13 @@ class Queries:
                 put(r["k"], "sleep_s" if day else "sleep_avg_s",
                     r["s"] if day else (r["s"] / r["d"] if r["d"] else None))
                 put(r["k"], "sleep_score" if day else "sleep_score_avg", r["sc"])
-        if self.allowed("resting_heart_rate"):
-            for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.bpm')) a FROM records"
-                       f" WHERE type='resting_heart_rate' AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY k",
-                       (lo, hi, *va)):
-                put(r["k"], "resting_hr_bpm" if day else "resting_hr_avg_bpm", r["a"])
+        for t, fld, day_name, period_name in AVERAGES:
+            if not self.allowed(t):
+                continue
+            for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.{fld}')) a FROM records"
+                       f" WHERE type=? AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY k",
+                       (t, lo, hi, *va)):
+                put(r["k"], day_name if day else period_name, r["a"])
         weight_types = [t for t in ("weight", "body_composition") if self.allowed(t)]
         if weight_types:
             ph = ",".join("?" * len(weight_types))
@@ -415,11 +446,6 @@ class Queries:
                        f" WHERE type IN ({ph}) AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY k",
                        (*weight_types, lo, hi, *va)):
                 put(r["k"], "weight_kg" if day else "weight_avg_kg", r["a"])
-        if self.allowed("energy_score"):
-            for r in q(f"SELECT {ks} k, AVG(json_extract(values_json, '$.score')) a FROM records"
-                       f" WHERE type='energy_score' AND start_ms >= ? AND start_ms < ? AND {vis} GROUP BY k",
-                       (lo, hi, *va)):
-                put(r["k"], "energy_score" if day else "energy_score_avg", r["a"])
         if self.allowed("heart_rate"):
             kt = _local_key("t_ms", group_by)
             for r in q(f"SELECT {kt} k, AVG(value) a, MIN(value) mn, MAX(value) mx FROM series"
@@ -441,7 +467,8 @@ class Queries:
         return {k: _compact(v) for k, v in out.items()}
 
     def _daily_sums(self, lo: int, hi: int, candidates) -> dict[str, float]:
-        """Local day -> sum, one source per day: the SDK when it has data that day, else the other sources."""
+        """Local day -> sum, one source per day: the SDK when it has data that day, else the archive, else the
+        other sources."""
         vis, va = self._visible()
         per: dict[str, dict[str, float]] = {}
         for t, field in candidates:
@@ -454,8 +481,13 @@ class Queries:
             ):
                 if r["s"] is not None:
                     per.setdefault(r["d"], {}).setdefault(r["source"], r["s"])
-        return {d: (src[PREFERRED_SOURCE] if PREFERRED_SOURCE in src else sum(src.values()))
-                for d, src in per.items()}
+        def pick(src: dict) -> float:
+            for s in (PREFERRED_SOURCE, EXPORT_SOURCE):
+                if s in src:
+                    return src[s]
+            return sum(src.values())
+
+        return {d: pick(src) for d, src in per.items()}
 
     def get_daily_summary(self, date_str=None) -> dict:
         try:
@@ -509,6 +541,7 @@ class Queries:
         if self._live != "1=1":
             deleted = self.conn.execute("SELECT COUNT(*) n FROM records WHERE deleted_ms IS NOT NULL").fetchone()["n"]
         last = self.conn.execute("SELECT MAX(received_ms) m, COUNT(*) n FROM batches").fetchone()
+        imp = self.conn.execute("SELECT at FROM sync_log WHERE code = 'import_ok' ORDER BY id DESC LIMIT 1").fetchone()
         devices = [_compact({"name": r["name"], "last_seen_at": r["last_seen_at"],
                              "revoked": True if r["revoked_at"] else None})
                    for r in self.conn.execute("SELECT name, last_seen_at, revoked_at FROM devices")]
@@ -519,6 +552,7 @@ class Queries:
             "receiver": receiver_status(self.settings),
             "last_sync_at": ms_to_iso(last["m"]),
             "batches_total": last["n"],
+            "last_archive_import_at": imp["at"] if imp else None,
             "counts": counts,
             "deleted_records_hidden": deleted,
             "devices": devices,

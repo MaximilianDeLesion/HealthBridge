@@ -306,14 +306,18 @@ def check_batch(body, max_records: int, max_points: int) -> tuple[str, list, lis
 
 
 def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records: int = 500,
-                 max_points: int = 20000, dry_run: bool = False) -> dict:
+                 max_points: int = 20000, dry_run: bool = False, remember: bool = True) -> dict:
     """Validate and store one batch. Idempotent by batch_id.
 
     dry_run=True (POST /v1/dry-run): the same checks and counts in a transaction that is rolled back —
-    nothing is stored, not even the batch_id; the response gets "dry_run": true."""
+    nothing is stored, not even the batch_id; the response gets "dry_run": true.
+    remember=False (archive import, PROTOCOL.md «Источник samsung_export»): the batch_id is neither looked up
+    nor stored and no journal line is written — the caller writes one line for the whole import."""
     batch_id, records, series = check_batch(body, max_records, max_points)
 
-    stored = conn.execute("SELECT response_json FROM batches WHERE batch_id=?", (batch_id,)).fetchone()
+    stored = None
+    if remember:
+        stored = conn.execute("SELECT response_json FROM batches WHERE batch_id=?", (batch_id,)).fetchone()
     if stored is not None:
         if dry_run:
             log(conn, "dry_run", "info", "dry_run_ok", "batch_id already received, stored result returned",
@@ -439,6 +443,8 @@ def ingest_batch(conn: sqlite3.Connection, body, device_id: str, *, max_records:
         response = {"batch_id": batch_id, **totals, "deleted": n_deleted, "deleted_by_key": by_key,
                     "deleted_by_present": by_present, "deleted_unknown": n_unknown, "present": n_present,
                     "present_refused": n_refused, "by_type": by_type, "errors": errors}
+        if not remember:
+            return {**response, "dry_run": True} if dry_run else response
         conn.execute(
             "INSERT INTO batches (batch_id, device_id, received_ms, response_json) VALUES (?,?,?,?)",
             (batch_id, device_id, ts, _canon(response)),

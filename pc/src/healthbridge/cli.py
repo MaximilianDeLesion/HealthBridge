@@ -1,4 +1,5 @@
-"""Command line: healthbridge receiver | tray | mcp | pair | devices | revoke | install-claude."""
+"""Command line: healthbridge receiver | tray | mcp | pair | devices | revoke | purge-deleted | import-export |
+install-claude."""
 
 from __future__ import annotations
 
@@ -149,6 +150,57 @@ def cmd_purge_deleted(args) -> int:
     return 0
 
 
+def cmd_import_export(args) -> int:
+    from pathlib import Path
+
+    from healthbridge import export_import as ei
+
+    path = Path(args.path).expanduser()
+    try:
+        if args.list:
+            info = ei.survey(path)
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False))
+                return 0
+            print(f"Архив: {path} (папка выгрузки: {info['root']})")
+            if info["other_exports"]:
+                print(f"В папке ещё выгрузок: {info['other_exports']} — взята самая новая.")
+            for s in info["streams"]:
+                mark = "импорт" if s["imported"] else "  —   "
+                print(f"[{mark}] {s['stream']}  строк: {s['rows']}")
+                print(f"           колонки: {', '.join(s['columns'])}")
+            return 0
+        settings = load_settings()
+        ensure_home(settings.home)
+        conn = connect_rw(settings.db_path)
+        print(f"Импорт архива {path}" + (" — пробный прогон, ничего не сохраняется" if args.dry_run else ""))
+        res = ei.run_import(conn, path, dry_run=args.dry_run, progress=lambda s: print(f"  готово: {s}"))
+    except ei.ExportError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if res["other_exports"]:
+        print(f"В папке ещё выгрузок: {res['other_exports']} — взята самая новая ({res['root']}).")
+    print("Итог по типам (новые или изменённые / уже были / отклонены):")
+    for t, c in res["by_type"].items():
+        print(f"  {t}: {c['accepted']} / {c['duplicates']} / {c['rejected']}")
+    for t in res["missing"]:
+        print(f"  {ei.KEY_TYPES[t]} ({t}): в архиве нет")
+    if res["streams_skipped"]:
+        print(f"Не импортируются (другие потоки): {len(res['streams_skipped'])}; список — с ключом --list.")
+    for e in res["errors"][:5]:
+        print(f"  ошибка: {e.get('key')}: {e.get('message')}")
+    tc = res.get("time_check") or {}
+    for t, c in tc.items():
+        state = "время совпадает" if c["same_start"] == c["matched"] else "ВРЕМЯ РАСХОДИТСЯ — сообщите разработчику"
+        print(f"Сверка с SDK, {t}: общих записей {c['matched']}, с тем же началом {c['same_start']} — {state}")
+    if not args.dry_run:
+        print("Готово. Перезапускать ничего не нужно: Claude Desktop увидит новые данные при следующем вопросе.")
+    return 0
+
+
 def cmd_install_claude(args) -> int:
     from healthbridge import install_claude as ic
 
@@ -218,6 +270,14 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--dry-run", action="store_true", help="показать, что будет удалено, ничего не менять")
     pd.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждение")
     pd.set_defaults(fn=cmd_purge_deleted)
+
+    ie = sub.add_parser("import-export",
+                        help="импортировать архив Samsung Health «Загрузить личные данные» (папка или zip)")
+    ie.add_argument("path", help="папка выгрузки samsunghealth_..., папка над ней или zip")
+    ie.add_argument("--list", action="store_true", help="только показать потоки архива (без значений), не импортировать")
+    ie.add_argument("--dry-run", action="store_true", help="разобрать и посчитать, ничего не сохранять")
+    ie.add_argument("--json", action="store_true", help="вывести итог JSON-строкой")
+    ie.set_defaults(fn=cmd_import_export)
 
     ic = sub.add_parser("install-claude", help="прописать MCP-сервер в конфигурацию Claude Desktop")
     ic.add_argument("--yes", "-y", action="store_true", help="не спрашивать подтверждение")

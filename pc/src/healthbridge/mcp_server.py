@@ -19,7 +19,10 @@ INSTRUCTIONS = (
     "Health data from the user's Samsung Health (via phone -> PC). Read-only. "
     "Start with list_data_types or sync_status. Times are ISO 8601; from/to accept YYYY-MM-DD "
     "(local day) or a datetime. Units are in field names (distance_m, duration_s, avg_hr_bpm). "
-    "Every list is capped (default 200 items) and long series are downsampled."
+    "Every list is capped (default 200 items) and long series are downsampled. "
+    "Sources: samsung_sdk (phone, main), health_connect (other apps), samsung_export (the Samsung Health "
+    "archive imported on the PC: stress, HRV, respiratory rate, resting heart rate and older history; "
+    "where the SDK has data the archive is hidden)."
 )
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
@@ -73,12 +76,14 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     @server.tool(annotations=RO, structured_output=False)
     @_python_kwargs
     def get_records(
-        type: Annotated[str, Field(description="Data type, e.g. steps, weight, sleep_session (see list_data_types)")],
+        type: Annotated[str, Field(description="Data type, e.g. steps, sleep_session, stress, heart_rate_variability, "
+                                          "respiratory_rate, resting_heart_rate (see list_data_types)")],
         from_: From = None,
         to: To = None,
         limit: Limit = None,
     ) -> str:
-        """Records of one type for a period (steps, weight, blood pressure, sleep and others). Latest first if capped."""
+        """Records of one type for a period (steps, weight, blood pressure, sleep, stress score, HRV rmssd_ms/sdnn_ms,
+        respiratory rate, resting heart rate and others). Latest first if capped."""
         return run("get_records", type, from_, to, limit)
 
     @server.tool(annotations=RO, structured_output=False)
@@ -102,7 +107,8 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     @server.tool(annotations=RO, structured_output=False)
     @_python_kwargs
     def get_series(
-        type: Annotated[str, Field(description="Series type, e.g. heart_rate")],
+        type: Annotated[str, Field(description="Series type, e.g. heart_rate, stress_bins, hrv_rmssd, hrv_sdnn, "
+                                          "respiratory_rate_bins (see list_data_types)")],
         from_: From = None,
         to: To = None,
         step_sec: Annotated[int | None, Field(description="Bucket size in seconds; raised automatically if needed")] = None,
@@ -113,7 +119,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     @server.tool(annotations=RO, structured_output=False)
     def get_daily_summary(date: Annotated[str | None, Field(description="YYYY-MM-DD, default today")] = None) -> str:
         """Day summary: steps, distance, active energy, sleep and sleep score, Energy score, resting heart rate,
-        heart rate, weight, workouts."""
+        stress, HRV (rmssd), respiratory rate, heart rate, weight, workouts."""
         return run("get_daily_summary", date)
 
     @server.tool(annotations=RO, structured_output=False)
@@ -123,12 +129,14 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         to: To = None,
         group_by: Annotated[Literal["week", "month"], Field(description="week or month")] = "week",
     ) -> str:
-        """Totals and averages per week or month: steps, workouts, sleep, resting heart rate, weight."""
+        """Totals and averages per week or month: steps, workouts, sleep, resting heart rate, stress, HRV,
+        respiratory rate, weight."""
         return run("get_period_summary", from_, to, group_by)
 
     @server.tool(annotations=RO, structured_output=False)
     def sync_status() -> str:
-        """Last sync time, record counts per type, receiver status, paired devices, recent problems."""
+        """Last sync time, last archive import, record counts per type, receiver status, paired devices,
+        recent problems."""
         return run("sync_status")
 
     return server
