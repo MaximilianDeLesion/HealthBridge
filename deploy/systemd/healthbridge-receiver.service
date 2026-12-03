@@ -1,0 +1,39 @@
+# HealthBridge: приёмник пакетов телефона в режиме server (HTTP на 127.0.0.1:8765, TLS снимает Caddy).
+[Unit]
+Description=HealthBridge receiver (server mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/healthbridge/venv/bin/healthbridge receiver
+Restart=on-failure
+RestartSec=5
+User=healthbridge
+Group=healthbridge
+Environment=HEALTHBRIDGE_HOME=/var/lib/healthbridge
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/healthbridge
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

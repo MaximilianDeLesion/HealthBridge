@@ -1,0 +1,41 @@
+# Пример Caddyfile для VPS с двумя именами sslip.io (docs/SERVER.md, PROTOCOL.md «Сервер на VPS»).
+# Замените 203-0-113-5 на IP сервера через дефисы. Реальный IP и имя в репозиторий не коммитим.
+# Caddy сам получает сертификаты Let's Encrypt для обоих имён (нужны открытые 80 и 443).
+# Caddy по умолчанию заменяет входящий X-Forwarded-For адресом клиента — приёмник берёт крайний правый адрес.
+
+# Корневое имя — Telegram-бот (пример: бот с webhook на 127.0.0.1:8080; подстройте под то, как он работает).
+203-0-113-5.sslip.io {
+	reverse_proxy 127.0.0.1:8080
+}
+
+# HealthBridge — поддомен hb.
+hb.203-0-113-5.sslip.io {
+	# Пакеты телефона: не больше 16 МБ в сжатом виде (PROTOCOL.md, «Правила формата»).
+	request_body {
+		max_size 16MB
+	}
+
+	# Приёмник пакетов телефона.
+	@receiver path /v1/*
+	handle @receiver {
+		reverse_proxy 127.0.0.1:8765
+	}
+
+	# Удалённый MCP для Claude и OAuth (вход паролем владельца на /login).
+	@mcp path /mcp /mcp/* /authorize /login /token /register /revoke /.well-known/oauth-*
+	handle @mcp {
+		reverse_proxy 127.0.0.1:8766 {
+			flush_interval -1
+		}
+	}
+
+	# Остальное — 404.
+	handle {
+		respond 404
+	}
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+}
