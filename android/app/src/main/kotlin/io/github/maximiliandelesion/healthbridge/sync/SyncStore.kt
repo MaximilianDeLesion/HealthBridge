@@ -5,12 +5,12 @@ import android.content.SharedPreferences
 import java.time.Instant
 import java.util.UUID
 
-/** Сопряжённый ПК. */
+/** Сопряжённый ПК (домашняя сеть, доверие по отпечатку). */
 data class PcLink(val host: String, val port: Int, val fp: String, val name: String?, val token: String)
 
 /**
  * Настройки и состояние синхронизации в SharedPreferences приложения (резервная копия отключена в манифесте).
- * Здесь только адрес ПК, токен, отметки времени и токены изменений — никаких данных здоровья.
+ * Здесь только адреса ПК и сервера, токены, отметки времени и токены изменений — никаких данных здоровья.
  * Токен ПК хранится зашифрованным ключом Android Keystore ([cipher]); открытый токен прежних версий
  * переносится при первом чтении.
  */
@@ -24,13 +24,7 @@ class SyncStore(context: Context, private val cipher: TokenCipher = KeystoreCiph
         get() {
             val host = p.getString("pc.host", null) ?: return null
             val fp = p.getString("pc.fp", null) ?: return null
-            val token = when (val t = TokenMigration.resolve(p.getString(K_TOKEN_PLAIN, null), p.getString(K_TOKEN_ENC, null), cipher)) {
-                is TokenMigration.Outcome.Ok -> {
-                    if (t.reEncrypted != null) p.edit().putString(K_TOKEN_ENC, t.reEncrypted).remove(K_TOKEN_PLAIN).commit()
-                    t.token
-                }
-                else -> return null
-            }
+            val token = token(K_TOKEN_PLAIN, K_TOKEN_ENC) ?: return null
             return PcLink(host, p.getInt("pc.port", 8765), fp, p.getString("pc.name", null), token)
         }
         set(v) {
@@ -39,20 +33,80 @@ class SyncStore(context: Context, private val cipher: TokenCipher = KeystoreCiph
                 listOf("pc.host", "pc.port", "pc.fp", "pc.name", K_TOKEN_PLAIN, K_TOKEN_ENC).forEach { e.remove(it) }
             } else {
                 e.putString("pc.host", v.host).putInt("pc.port", v.port).putString("pc.fp", v.fp).putString("pc.name", v.name)
-                val enc = runCatching { cipher.encrypt(v.token) }.getOrNull()
-                if (enc != null) e.putString(K_TOKEN_ENC, enc).remove(K_TOKEN_PLAIN)
-                else e.putString(K_TOKEN_PLAIN, v.token).remove(K_TOKEN_ENC) // Keystore недоступен — как раньше
+                putToken(e, v.token, K_TOKEN_PLAIN, K_TOKEN_ENC)
             }
             e.commit()
         }
 
-    /** Адрес ПК есть, а токен не расшифровывается (ключ Keystore потерян): нужно сопрячь заново. */
+    /** Сопряжённый сервер на VPS (S10). Независим от [pc]: переключение подключения не стирает второе. */
+    var server: ServerLink?
+        get() {
+            val url = p.getString("srv.url", null) ?: return null
+            val token = token(K_SRV_TOKEN_PLAIN, K_SRV_TOKEN_ENC) ?: return null
+            return ServerLink(url, p.getString("srv.name", null), token)
+        }
+        set(v) {
+            val e = p.edit()
+            if (v == null) {
+                listOf("srv.url", "srv.name", K_SRV_TOKEN_PLAIN, K_SRV_TOKEN_ENC).forEach { e.remove(it) }
+            } else {
+                e.putString("srv.url", v.url).putString("srv.name", v.name)
+                putToken(e, v.token, K_SRV_TOKEN_PLAIN, K_SRV_TOKEN_ENC)
+            }
+            e.commit()
+        }
+
+    /**
+     * Активное подключение. Не выбиралось — ПК, если он уже сопряжён (установки до S10 работают как раньше),
+     * иначе сервер.
+     */
+    var mode: ConnMode
+        get() = ConnMode.of(p.getString("conn.mode", null)) ?: if (p.contains("pc.host")) ConnMode.PC else ConnMode.SERVER
+        set(v) { p.edit().putString("conn.mode", v.key).commit() }
+
+    /** Сопряжение активного подключения или null (не сопряжено или токен не расшифровывается). */
+    val endpoint: Endpoint?
+        get() = when (mode) {
+            ConnMode.PC -> pc?.let(Endpoint::Pc)
+            ConnMode.SERVER -> server?.let(Endpoint::Server)
+        }
+
+    /** Сервер: отправлять и через мобильный интернет (иначе — только в сети без тарификации). */
+    var cellularAllowed: Boolean
+        get() = p.getBoolean("srv.cellular", true)
+        set(v) = p.edit().putBoolean("srv.cellular", v).apply()
+
+    private fun token(plainKey: String, encKey: String): String? =
+        when (val t = TokenMigration.resolve(p.getString(plainKey, null), p.getString(encKey, null), cipher)) {
+            is TokenMigration.Outcome.Ok -> {
+                if (t.reEncrypted != null) p.edit().putString(encKey, t.reEncrypted).remove(plainKey).commit()
+                t.token
+            }
+            else -> null
+        }
+
+    private fun putToken(e: SharedPreferences.Editor, token: String, plainKey: String, encKey: String) {
+        val enc = runCatching { cipher.encrypt(token) }.getOrNull()
+        if (enc != null) e.putString(encKey, enc).remove(plainKey)
+        else e.putString(plainKey, token).remove(encKey) // Keystore недоступен — как раньше
+    }
+
+    private fun broken(addrKey: String, plainKey: String, encKey: String): Boolean = p.getString(addrKey, null) != null &&
+        TokenMigration.resolve(p.getString(plainKey, null), p.getString(encKey, null), NoReencrypt(cipher)) is TokenMigration.Outcome.Broken
+
+    /** Адрес активного подключения есть, а токен не расшифровывается (ключ Keystore потерян): нужно сопрячь заново. */
     val tokenBroken: Boolean
-        get() = p.getString("pc.host", null) != null &&
-            TokenMigration.resolve(p.getString(K_TOKEN_PLAIN, null), p.getString(K_TOKEN_ENC, null), NoReencrypt(cipher)) is TokenMigration.Outcome.Broken
+        get() = when (mode) {
+            ConnMode.PC -> broken("pc.host", K_TOKEN_PLAIN, K_TOKEN_ENC)
+            ConnMode.SERVER -> broken("srv.url", K_SRV_TOKEN_PLAIN, K_SRV_TOKEN_ENC)
+        }
 
     /** Токен хранится зашифрованным (для отчёта отладки). */
-    val tokenEncrypted: Boolean get() = p.getString(K_TOKEN_ENC, null) != null && p.getString(K_TOKEN_PLAIN, null) == null
+    val tokenEncrypted: Boolean
+        get() {
+            val (plain, enc) = if (mode == ConnMode.SERVER) K_SRV_TOKEN_PLAIN to K_SRV_TOKEN_ENC else K_TOKEN_PLAIN to K_TOKEN_ENC
+            return p.getString(enc, null) != null && p.getString(plain, null) == null
+        }
 
     private class NoReencrypt(private val c: TokenCipher) : TokenCipher {
         override fun encrypt(plain: String): String = throw UnsupportedOperationException()
@@ -155,5 +209,7 @@ class SyncStore(context: Context, private val cipher: TokenCipher = KeystoreCiph
         private const val K_DEVICE_ID = "device_id"
         private const val K_TOKEN_PLAIN = "pc.token"
         private const val K_TOKEN_ENC = "pc.token.enc"
+        private const val K_SRV_TOKEN_PLAIN = "srv.token"
+        private const val K_SRV_TOKEN_ENC = "srv.token.enc"
     }
 }

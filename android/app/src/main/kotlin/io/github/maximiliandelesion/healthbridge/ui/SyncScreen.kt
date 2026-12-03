@@ -52,25 +52,30 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.Sym
 fun SyncScreen(sync: SyncUiState, actions: SyncActions, wide: Boolean, onCheckPc: () -> Unit, checking: Boolean) {
     HbScreen(
         title = "Синхронизация",
-        subtitle = if (sync.paired != null) "Телефон сопряжён с ПК" else "Телефон ещё не сопряжён с ПК",
+        subtitle = when {
+            sync.isServer && sync.connected -> "Подключение «Сервер»: телефон сопряжён"
+            sync.isServer -> "Подключение «Сервер»: телефон ещё не сопряжён"
+            sync.connected -> "Телефон сопряжён с ПК"
+            else -> "Телефон ещё не сопряжён с ПК"
+        },
         wide = wide,
-        panes = if (sync.paired == null) Panes(
+        panes = if (!sync.connected) Panes(
             left = { QrCard(sync, actions); MessageCard(sync); Busy(sync) },
-            right = { ManualCard(sync, actions) },
+            right = { if (sync.isServer) ServerManualCard(sync, actions) else ManualCard(sync, actions) },
         ) else Panes(
-            left = { PcCard(sync, onCheckPc, checking); MessageCard(sync); Busy(sync); QueueSection(sync); ActionsSection(sync, actions) },
+            left = { PeerCard(sync, onCheckPc, checking); MessageCard(sync); Busy(sync); QueueSection(sync); ActionsSection(sync, actions) },
             right = { AutoSection(sync, actions); BackgroundSection(sync, actions) },
         ),
     ) {
-        if (sync.paired == null) {
+        if (!sync.connected) {
             item(key = "qr") { QrCard(sync, actions) }
             item(key = "msg") { MessageCard(sync) }
             item(key = "busy") { Busy(sync) }
-            item(key = "manual") { ManualCard(sync, actions) }
+            item(key = "manual") { if (sync.isServer) ServerManualCard(sync, actions) else ManualCard(sync, actions) }
             return@HbScreen
         }
         run {
-            item(key = "pc") { PcCard(sync, onCheckPc, checking) }
+            item(key = "pc") { PeerCard(sync, onCheckPc, checking) }
             item(key = "msg") { MessageCard(sync) }
             item(key = "busy") { Busy(sync) }
             item(key = "auto") { AutoSection(sync, actions) }
@@ -96,13 +101,18 @@ private fun QrCard(sync: SyncUiState, actions: SyncActions) {
     val c = Hb.colors
     HbCard(spacing = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 26.dp)) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SoftBadge(Sym.QrCodeScanner, size = 96.dp) }
-        Text("Сопрягите телефон с ПК", style = HbType.title.copy(fontSize = 21.sp), color = c.ink, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        Text(if (sync.isServer) "Сопрягите телефон с сервером" else "Сопрягите телефон с ПК",
+            style = HbType.title.copy(fontSize = 21.sp), color = c.ink, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(
+            (if (sync.isServer) listOf(
+                "В терминале сервера (по SSH): healthbridge pair — он покажет QR-код",
+                "Нажмите кнопку ниже и наведите камеру на QR-код",
+                "Сопряжение и первая загрузка пройдут сами, в любой сети",
+            ) else listOf(
                 "На ПК: значок HealthBridge в трее → «Сопрячь телефон…» (или команда healthbridge pair)",
                 "Нажмите кнопку ниже и наведите камеру на QR-код",
                 "Сопряжение и первая загрузка пройдут сами",
-            ).forEachIndexed { i, t ->
+            )).forEachIndexed { i, t ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(26.dp).clip(CircleShape).background(c.chip), contentAlignment = Alignment.Center) {
                         Text("${i + 1}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
@@ -111,7 +121,33 @@ private fun QrCard(sync: SyncUiState, actions: SyncActions) {
                 }
             }
         }
-        HbButton("Сканировать QR-код ПК", actions.onScanQr, Modifier.fillMaxWidth(), icon = Sym.QrCodeScanner, enabled = !sync.busy)
+        HbButton(if (sync.isServer) "Сканировать QR-код сервера" else "Сканировать QR-код ПК", actions.onScanQr, Modifier.fillMaxWidth(),
+            icon = Sym.QrCodeScanner, enabled = !sync.busy)
+        Text("Подключение «${sync.mode.titleRu}». Сменить — Настройки → Подключение; QR-код другого подключения тоже подойдёт.",
+            style = HbType.small, color = c.sub, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** Ручное сопряжение с сервером: адрес https://… и ключ. Отпечаток не сверяется — сертификат проверяет система. */
+@Composable
+private fun ServerManualCard(sync: SyncUiState, actions: SyncActions) {
+    val c = Hb.colors
+    HbCard {
+        Text("Ввести вручную", style = HbType.item, color = c.ink)
+        Text(
+            "Если сканер недоступен: введите адрес сервера и ключ, которые напечатал healthbridge pair (или вставьте ссылку " +
+                "healthbridge://pair…). Сертификат сервера проверяет система — сверять отпечаток не нужно.",
+            style = HbType.small, color = c.sub,
+        )
+        HbField(sync.serverUrl, actions.onServerUrl, "Адрес сервера: https://…", enabled = !sync.busy, keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        HbField(
+            sync.key, actions.onKey, "Ключ, 8 символов", enabled = !sync.busy, mono = true,
+            keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, keyboardType = KeyboardType.Ascii),
+        )
+        HbButton(
+            "Сопрячь с сервером", actions.onPairServer, Modifier.fillMaxWidth(), icon = Sym.Link,
+            enabled = !sync.busy && sync.serverUrl.isNotBlank() && sync.key.length == 8,
+        )
     }
 }
 
@@ -153,6 +189,45 @@ private fun ManualCard(sync: SyncUiState, actions: SyncActions) {
     }
 }
 
+/** Сопряжённое активное подключение: сервер или ПК. */
+@Composable
+private fun PeerCard(sync: SyncUiState, onCheck: () -> Unit, checking: Boolean) {
+    if (sync.isServer) ServerCard(sync, onCheck, checking) else PcCard(sync, onCheck, checking)
+}
+
+@Composable
+private fun ServerCard(sync: SyncUiState, onCheck: () -> Unit, checking: Boolean) {
+    val c = Hb.colors
+    val srv = sync.server ?: return
+    HbCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            SoftBadge(Sym.Cloud, size = 56.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(srv.name ?: srv.host, style = HbType.title.copy(fontSize = 19.sp), color = c.ink)
+                Text(srv.url, style = HbType.small, color = c.sub)
+            }
+            StatusPill("сопряжён", StepStatus.OK)
+        }
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.chip).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text("Сертификат и сеть", fontSize = 12.5.sp, color = c.sub)
+            Text(
+                "Проверяет система (Let's Encrypt) · " + if (sync.cellularAllowed) "Wi‑Fi и мобильный интернет" else "только Wi‑Fi без тарификации",
+                style = HbType.small, color = c.ink,
+            )
+        }
+        if (!sync.sdkIncluded) {
+            Text(
+                "Эта сборка без Samsung Health Data SDK: уйдёт только то, что есть в Health Connect (без отрезков плавания и почти без сна).",
+                style = HbType.small, color = c.err,
+            )
+        }
+        HbButton("Проверить сервер", onCheck, Modifier.fillMaxWidth(), icon = Sym.Cloud, kind = BtnKind.TONAL, enabled = !sync.busy && !checking)
+    }
+}
+
 @Composable
 private fun PcCard(sync: SyncUiState, onCheckPc: () -> Unit, checking: Boolean) {
     val c = Hb.colors
@@ -190,21 +265,24 @@ private fun AutoSection(sync: SyncUiState, actions: SyncActions) {
         SectionLabel("Автоматически")
         HbListCard {
             HbRow(
-                "Отправлять автоматически", "При подключении к Wi‑Fi и каждые 15 минут в домашней сети, без открытия приложения",
+                "Отправлять автоматически",
+                if (sync.isServer) "При появлении сети и каждые 15 минут, в любой сети" + (if (sync.cellularAllowed) "" else " без тарификации") + ", без открытия приложения"
+                else "При подключении к Wi‑Fi и каждые 15 минут в домашней сети, без открытия приложения",
                 trailing = { HbSwitch(sync.autoEnabled, actions.onAuto) },
             )
             if (sync.autoEnabled) {
                 RowDivider()
                 HbRow(
                     "Надёжно в фоне",
-                    "Служба с уведомлением «HealthBridge: связь с ПК» сама замечает домашний Wi‑Fi" +
+                    (if (sync.isServer) "Служба с уведомлением «HealthBridge: связь с сервером» сама замечает появление сети"
+                    else "Служба с уведомлением «HealthBridge: связь с ПК» сама замечает домашний Wi‑Fi") +
                         if (sync.reliableEnabled) (if (sync.serviceRunning) ". Сейчас работает" else ". Сейчас не запущена") else "",
                     trailing = { HbSwitch(sync.reliableEnabled, actions.onReliable) },
                 )
                 RowDivider()
                 HbRow("Последняя фоновая попытка", sync.autoStatus ?: "ещё не было")
                 RowDivider()
-                HbRow("Событие «Wi‑Fi подключён»", value = sync.wifiEventAt ?: "ещё не приходило")
+                HbRow(if (sync.isServer) "Событие «сеть появилась»" else "Событие «Wi‑Fi подключён»", value = sync.wifiEventAt ?: "ещё не приходило")
                 RowDivider()
                 HbRow("Следующая проверка", value = sync.nextCheckAt ?: "—")
             }
@@ -219,7 +297,10 @@ private fun BackgroundSection(sync: SyncUiState, actions: SyncActions) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SectionLabel("Фон и доступ")
         HbListCard {
-            if (sync.localNetworkOk) {
+            if (sync.isServer) {
+                HbRow("Сеть", "Серверу доступ к локальной сети не нужен — подходит любая сеть с интернетом",
+                    leading = { Icon(Sym.CheckCircle, null, tint = c.ok) })
+            } else if (sync.localNetworkOk) {
                 HbRow("Доступ к локальной сети", "Разрешён", leading = { Icon(Sym.CheckCircle, null, tint = c.ok) })
             } else {
                 HbRow("Нет доступа к локальной сети", "Без него телефон не найдёт ПК.", titleColor = c.err, leading = { Icon(Sym.Error, null, tint = c.err) })
@@ -267,16 +348,16 @@ private fun QueueSection(sync: SyncUiState) {
             Text(
                 when {
                     full -> "Очередь заполнена: новые данные не читаются, пока она не уйдёт (они не потеряны — остаются в Samsung Health)."
-                    near -> "Очередь почти заполнена — включите ПК."
-                    sync.pending > 0 -> "Уйдут, когда ПК будет доступен."
-                    else -> "Если ПК недоступен, пакеты ждут здесь и уйдут сами."
+                    near -> if (sync.isServer) "Очередь почти заполнена — сервер давно не отвечает." else "Очередь почти заполнена — включите ПК."
+                    sync.pending > 0 -> if (sync.isServer) "Уйдут, когда сервер ответит." else "Уйдут, когда ПК будет доступен."
+                    else -> if (sync.isServer) "Если сервер или сеть недоступны, пакеты ждут здесь и уйдут сами." else "Если ПК недоступен, пакеты ждут здесь и уйдут сами."
                 },
                 style = HbType.small, color = if (near) c.err else c.sub,
             )
             if (sync.failCount > 0) {
                 Text(
-                    "ПК не отвечал попыток подряд: ${sync.failCount}. Следующая проверка по расписанию: ${sync.nextRetryAt ?: "—"} " +
-                        "(при подключении к Wi‑Fi и кнопкой — сразу). Журнал — во вкладке «Отладка».",
+                    (if (sync.isServer) "Сервер" else "ПК") + " не отвечал попыток подряд: ${sync.failCount}. Следующая проверка по расписанию: ${sync.nextRetryAt ?: "—"} " +
+                        (if (sync.isServer) "(при появлении сети и кнопкой — сразу)" else "(при подключении к Wi‑Fi и кнопкой — сразу)") + ". Журнал — во вкладке «Отладка».",
                     style = HbType.small, color = c.warn,
                 )
             }
@@ -291,7 +372,7 @@ private fun ActionsSection(sync: SyncUiState, actions: SyncActions) {
         SectionLabel("Действия")
         HbListCard {
             HbRow(
-                "Сверить удаления", "Скрыть на ПК то, что удалено в Samsung Health", leading = { Icon(Sym.Rule, null, tint = c.acc) },
+                "Сверить удаления", "Скрыть " + (if (sync.isServer) "на сервере" else "на ПК") + " то, что удалено в Samsung Health", leading = { Icon(Sym.Rule, null, tint = c.acc) },
                 titleColor = c.accText, onClick = actions.onReconcile, enabled = !sync.busy,
             )
             RowDivider()
@@ -301,7 +382,9 @@ private fun ActionsSection(sync: SyncUiState, actions: SyncActions) {
             )
             RowDivider()
             HbRow(
-                "Забыть ПК", "Потом отзовите телефон и на ПК: healthbridge revoke", leading = { Icon(Sym.LinkOff, null, tint = c.err) },
+                if (sync.isServer) "Забыть сервер" else "Забыть ПК",
+                (if (sync.isServer) "Сопряжение с ПК не стирается. Потом отзовите телефон и на сервере" else "Потом отзовите телефон и на ПК") + ": healthbridge revoke",
+                leading = { Icon(Sym.LinkOff, null, tint = c.err) },
                 titleColor = c.err, onClick = actions.onForget, enabled = !sync.busy,
             )
         }

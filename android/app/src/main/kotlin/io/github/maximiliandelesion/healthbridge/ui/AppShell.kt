@@ -46,6 +46,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.maximiliandelesion.healthbridge.ui.theme.Hb
+import io.github.maximiliandelesion.healthbridge.ui.theme.HbType
+import io.github.maximiliandelesion.healthbridge.sync.ConnMode
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import io.github.maximiliandelesion.healthbridge.ui.theme.Sym
 
 /** Вкладки нижней навигации (S9). */
@@ -77,9 +82,11 @@ fun HealthBridgeApp(
     startTab: Tab = Tab.SUMMARY,
     startSources: Boolean = false,
     startDebugTab: Int = 0,
+    startConnection: Boolean = false,
 ) {
     var tab by rememberSaveable { mutableStateOf(startTab) }
     var sources by rememberSaveable { mutableStateOf(startSources) }
+    var connection by rememberSaveable { mutableStateOf(startConnection) }
     var debugTab by rememberSaveable { mutableIntStateOf(startDebugTab) }
 
     // Пока идёт синхронизация с экрана, он не гаснет (первая загрузка бывает долгой).
@@ -88,21 +95,28 @@ fun HealthBridgeApp(
         view.keepScreenOn = m.sync.busy
         onDispose { view.keepScreenOn = false }
     }
-    BackHandler(enabled = tab == Tab.SETTINGS && sources) { sources = false }
-    BackHandler(enabled = tab != Tab.SUMMARY && !(tab == Tab.SETTINGS && sources)) { tab = Tab.SUMMARY }
+    val sub = tab == Tab.SETTINGS && (sources || connection)
+    BackHandler(enabled = sub) { sources = false; connection = false }
+    BackHandler(enabled = tab != Tab.SUMMARY && !sub) { tab = Tab.SUMMARY }
 
     val c = Hb.colors
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bg)) {
         val wide = maxWidth >= WIDE_FROM
-        val select: (Tab) -> Unit = { if (it == tab && it == Tab.SETTINGS) sources = false; tab = it }
+        val select: (Tab) -> Unit = { if (it == tab && it == Tab.SETTINGS) { sources = false; connection = false }; tab = it }
+        val openSync = { tab = Tab.SYNC; connection = false }
         val content: @Composable () -> Unit = {
             when (tab) {
                 Tab.SUMMARY -> SummaryScreen(m, wide, onOpenSync = { tab = Tab.SYNC }, onOpenTypes = { tab = Tab.SETTINGS; sources = true })
                 Tab.SYNC -> SyncScreen(m.sync, m.syncActions, wide, m.debugActions.onCheck, m.debug.checking)
                 Tab.DEBUG -> DebugScreen(m.debug, m.sync, m.debugActions, wide, debugTab) { debugTab = it }
-                Tab.SETTINGS ->
-                    if (sources && !wide) SourcesScreen(m, onBack = { sources = false })
-                    else SettingsScreen(m, wide, onOpenSources = { sources = true })
+                Tab.SETTINGS -> when {
+                    connection && !wide -> ConnectionScreen(m, onBack = { connection = false }, onOpenSync = openSync)
+                    sources && !wide -> SourcesScreen(m, onBack = { sources = false })
+                    else -> SettingsScreen(
+                        m, wide, onOpenSources = { sources = true; connection = false }, onOpenConnection = { connection = true; sources = false },
+                        showConnection = connection, onOpenSync = openSync,
+                    )
+                }
             }
         }
         if (wide) {
@@ -119,6 +133,30 @@ fun HealthBridgeApp(
             }
         }
     }
+    m.sync.pendingSwitch?.let { SwitchDialog(it, m.sync, m.syncActions) }
+}
+
+/** Смена подключения: что будет с очередью, отметками и историей (docs/PROTOCOL.md «Выбор подключения на телефоне»). */
+@Composable
+private fun SwitchDialog(p: PendingSwitch, sync: SyncUiState, a: SyncActions) {
+    val to = if (p.to == ConnMode.SERVER) "сервер" else "ПК дома"
+    val from = if (p.to == ConnMode.SERVER) "ПК" else "сервером"
+    AlertDialog(
+        onDismissRequest = a.onCancelSwitch,
+        confirmButton = { TextButton(onClick = a.onConfirmSwitch) { Text("Сменить") } },
+        dismissButton = { TextButton(onClick = a.onCancelSwitch) { Text("Отмена") } },
+        title = { Text("Сменить подключение на «$to»?") },
+        text = {
+            Text(
+                "Очередь на телефоне будет очищена" + (if (p.queued > 0) " (пакетов: ${p.queued})" else "") +
+                    ", отметки чтения всех типов сброшены. Новое место получит данные за последние ${sync.days} дн. и сверку удалений; " +
+                    "повтор не создаёт дублей. История старше переносится отдельно — копией базы ПК (healthbridge import-db). " +
+                    (if (p.fromPaired) "Сопряжение с $from сохранится — вернуться можно в любой момент." else ""),
+                style = HbType.body,
+            )
+        },
+        containerColor = Hb.colors.card,
+    )
 }
 
 @Composable

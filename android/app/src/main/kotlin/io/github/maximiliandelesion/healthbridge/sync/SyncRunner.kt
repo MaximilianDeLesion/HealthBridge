@@ -51,37 +51,26 @@ object SyncRunner {
         try {
             val outbox = outbox(app)
             val startedAt = Instant.now()
-            val link = store.pc
+            val link = store.endpoint
+            trace.mode = store.mode.key
             var reachable = false
             if (link == null) {
                 if (!dryRun) {
-                    trace.error = if (store.tokenBroken) TOKEN_BROKEN else NOT_PAIRED
+                    trace.error = notPaired(store)
                     return SyncReport(dryRun, startedAt, "—", emptyList(), trace.error)
                 }
             } else {
-                onProgress(SyncProgress(0, 0, STEP_LOCATE))
-                val t0 = System.currentTimeMillis()
-                when (val l = PcLocator(NsdFinder(app)).locate(link)) {
-                    is Located.NotFound -> {
-                        trace.locate = LocateTrace(false, link.host, link.port, null, l.mdnsSeen, l.pinMismatch, l.reason,
-                            System.currentTimeMillis() - t0)
-                        if (!dryRun) {
-                            store.recordFailure()
-                            return SyncReport(dryRun, startedAt, "—", emptyList(), pending = outbox.size,
-                                stopped = l.reason, retryLater = !l.pinMismatch)
-                        }
+                onProgress(SyncProgress(0, 0, if (link.isServer) STEP_SERVER else STEP_LOCATE))
+                when (val r = locate(app, store, link, trace)) {
+                    LocateResult.NOT_FOUND, LocateResult.PIN -> if (!dryRun) {
+                        store.recordFailure()
+                        return SyncReport(dryRun, startedAt, "—", emptyList(), pending = outbox.size,
+                            stopped = trace.locate?.reason, retryLater = r == LocateResult.NOT_FOUND)
                     }
-                    is Located.Found -> {
-                        if (l.moved) store.pc = l.link
-                        trace.locate = LocateTrace(true, l.link.host, l.link.port, if (l.moved) "mdns" else "last",
-                            ms = System.currentTimeMillis() - t0)
-                        trace.hello = HelloTrace(l.hello.proto, l.hello.version, l.hello.name, l.hello.paired, l.hello.features)
-                        if (!l.hello.paired) {
-                            // Токен не действует (отозван): отправка всё равно получит 401 — не читаем зря.
-                            if (!dryRun) return SyncReport(dryRun, startedAt, "—", emptyList(), pending = outbox.size,
-                                stopped = SyncEngine.STOP_UNAUTHORIZED)
-                        } else reachable = true
-                    }
+                    // Токен не действует (отозван): отправка всё равно получит 401 — не читаем зря.
+                    LocateResult.UNPAIRED -> if (!dryRun) return SyncReport(dryRun, startedAt, "—", emptyList(), pending = outbox.size,
+                        stopped = SyncEngine.stopUnauthorized(link.isServer))
+                    LocateResult.OK -> reachable = true
                 }
             }
             val hc = if (HealthConnectClient.getSdkStatus(app) == HealthConnectClient.SDK_AVAILABLE) HealthConnectClient.getOrCreate(app) else null
@@ -89,7 +78,7 @@ object SyncRunner {
             val report = SyncEngine(store, SamsungSdkSource.create(app), hc, outbox, trace, preview)
                 .run(dryRun, forceReconcile, onProgress, pcReachable = reachable)
             if (preview != null) DiagStore.lastPreview = preview
-            val current = store.pc
+            val current = store.endpoint
             if (reachable && current != null && report.stopped == null) trace.status = status(current)
             if (!dryRun) {
                 if (report.retryLater) store.recordFailure() else if (report.stopped == null) store.clearFailures()
@@ -117,24 +106,15 @@ object SyncRunner {
         val store = SyncStore(app)
         val trace = SyncTrace("check", System.currentTimeMillis(), source = source)
         try {
-            val link = store.pc
+            val link = store.endpoint
+            trace.mode = store.mode.key
             if (link == null) {
-                trace.error = if (store.tokenBroken) TOKEN_BROKEN else NOT_PAIRED
+                trace.error = notPaired(store)
                 return trace
             }
-            val t0 = System.currentTimeMillis()
-            when (val l = PcLocator(NsdFinder(app)).locate(link)) {
-                is Located.NotFound -> trace.locate = LocateTrace(false, link.host, link.port, null, l.mdnsSeen, l.pinMismatch,
-                    l.reason, System.currentTimeMillis() - t0)
-                is Located.Found -> {
-                    if (l.moved) store.pc = l.link
-                    trace.locate = LocateTrace(true, l.link.host, l.link.port, if (l.moved) "mdns" else "last", ms = System.currentTimeMillis() - t0)
-                    trace.hello = HelloTrace(l.hello.proto, l.hello.version, l.hello.name, l.hello.paired, l.hello.features)
-                    if (l.hello.paired) {
-                        trace.status = status(l.link)
-                        store.clearFailures()
-                    }
-                }
+            if (locate(app, store, link, trace) == LocateResult.OK) {
+                trace.status = status(link)
+                store.clearFailures()
             }
             return trace
         } catch (e: CancellationException) {
@@ -147,14 +127,60 @@ object SyncRunner {
         }
     }
 
-    private fun status(link: PcLink): StatusTrace = try {
-        val s = PcClient(link.host, link.port, link.fp, link.token).status()
+    private enum class LocateResult { OK, UNPAIRED, NOT_FOUND, PIN }
+
+    /**
+     * Шаги 5–6: ПК — по последнему адресу и mDNS с проверкой отпечатка; сервер — `GET /v1/hello` по адресу из QR,
+     * сертификат проверяет система. Пишет [SyncTrace.locate] и [SyncTrace.hello].
+     */
+    private suspend fun locate(app: Context, store: SyncStore, link: Endpoint, trace: SyncTrace): LocateResult {
+        val t0 = System.currentTimeMillis()
+        val hello: HelloResponse
+        when (link) {
+            is Endpoint.Pc -> when (val l = PcLocator(NsdFinder(app)).locate(link.link)) {
+                is Located.NotFound -> {
+                    trace.locate = LocateTrace(false, link.link.host, link.link.port, null, l.mdnsSeen, l.pinMismatch, l.reason,
+                        System.currentTimeMillis() - t0)
+                    return if (l.pinMismatch) LocateResult.PIN else LocateResult.NOT_FOUND
+                }
+                is Located.Found -> {
+                    if (l.moved) store.pc = l.link
+                    trace.locate = LocateTrace(true, l.link.host, l.link.port, if (l.moved) "mdns" else "last", ms = System.currentTimeMillis() - t0)
+                    hello = l.hello
+                }
+            }
+            is Endpoint.Server -> when (val l = ServerLocator().locate(link.link)) {
+                is ServerLocated.NotFound -> {
+                    trace.locate = LocateTrace(false, link.link.url, null, "server", reason = l.reason, ms = System.currentTimeMillis() - t0,
+                        kind = l.kind, http = l.http)
+                    return LocateResult.NOT_FOUND
+                }
+                is ServerLocated.Found -> {
+                    trace.locate = LocateTrace(true, link.link.url, null, "server", ms = System.currentTimeMillis() - t0)
+                    hello = l.hello
+                }
+            }
+        }
+        trace.hello = HelloTrace(hello.proto, hello.version, hello.name, hello.paired, hello.features, hello.mode)
+        return if (hello.paired) LocateResult.OK else LocateResult.UNPAIRED
+    }
+
+    private fun notPaired(store: SyncStore): String = when {
+        store.tokenBroken -> if (store.mode == ConnMode.SERVER) TOKEN_BROKEN_SERVER else TOKEN_BROKEN
+        store.mode == ConnMode.SERVER -> NOT_PAIRED_SERVER
+        else -> NOT_PAIRED
+    }
+
+    private fun status(link: Endpoint): StatusTrace = try {
+        val client = link.client()
+        val s = client.status()
         StatusTrace(
             ok = true, version = s.version, dbOk = s.db?.ok, dbError = s.db?.error, dbRecords = s.dbRecords,
             totalCounts = s.counts.values.sum(), types = s.counts.size, lastReceiveAt = s.lastReceiveAt,
             mcpInstalled = s.mcp?.installed, mcpLastCallAt = s.mcp?.lastCallAt ?: s.lastMcpCallAt,
             lastBatchAt = s.lastBatch?.at, problems24h = s.problems24h,
             lastProblem = s.lastProblem?.let { "${it.step}/${it.code}" + (it.message?.let { m -> ": ${m.take(120)}" } ?: "") },
+            mcpProbe = if (link.isServer) PcClient.forServer((link as Endpoint.Server).link.url).probeMcp() else null,
         )
     } catch (e: PcHttpException) {
         StatusTrace(ok = false, error = "HTTP ${e.status} ${e.code}")
@@ -170,10 +196,10 @@ object SyncRunner {
             val log = BgLog.of(app)
             val who = when (trace.kind) {
                 "dry_run" -> "пробный прогон"
-                "check" -> "проверка ПК"
+                "check" -> if (trace.mode == ConnMode.SERVER.key) "проверка сервера" else "проверка ПК"
                 else -> "цепочка"
             }
-            trace.error?.let { log.add(who, it, BgLog.Level.E, if (it == NOT_PAIRED || it == TOKEN_BROKEN) 5 else null) }
+            trace.error?.let { log.add(who, it, BgLog.Level.E, if (it in setOf(NOT_PAIRED, TOKEN_BROKEN, NOT_PAIRED_SERVER, TOKEN_BROKEN_SERVER)) 5 else null) }
             for ((lv, step, text) in ChainBuilder.logLines(trace, EnvProbe.light(app))) {
                 log.add(who, text, BgLog.Level.entries.first { it.mark == lv }, step)
             }
@@ -183,4 +209,7 @@ object SyncRunner {
     const val STEP_LOCATE = "Поиск ПК"
     const val NOT_PAIRED = "ПК не сопряжён"
     const val TOKEN_BROKEN = "Токен ПК на телефоне не расшифровывается — сопрягите заново"
+    const val STEP_SERVER = "Связь с сервером"
+    const val NOT_PAIRED_SERVER = "Сервер не сопряжён"
+    const val TOKEN_BROKEN_SERVER = "Токен сервера на телефоне не расшифровывается — сопрягите заново"
 }

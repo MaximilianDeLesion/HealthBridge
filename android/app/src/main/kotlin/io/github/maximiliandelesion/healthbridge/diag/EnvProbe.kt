@@ -34,7 +34,7 @@ object EnvProbe {
         val ip = n?.let { cm.getLinkProperties(it) }?.linkAddresses
             ?.map { it.address }?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
         val pm = app.getSystemService(PowerManager::class.java)
-        val link = store.pc
+        val link = store.endpoint
         return EnvSnapshot(
             nowMs = System.currentTimeMillis(),
             wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true,
@@ -49,7 +49,10 @@ object EnvProbe {
             batteryOk = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: true,
             paired = link != null,
             tokenBroken = link == null && store.tokenBroken,
-            pcLabel = link?.let { "${it.name ?: "ПК"} (${it.host}:${it.port})" },
+            pcLabel = link?.label,
+            mode = store.mode.key,
+            cellularAllowed = store.cellularAllowed,
+            serverUrl = store.server?.url,
             autoEnabled = store.autoEnabled,
             reliableEnabled = store.reliableEnabled,
             serviceRunning = SyncService.running,

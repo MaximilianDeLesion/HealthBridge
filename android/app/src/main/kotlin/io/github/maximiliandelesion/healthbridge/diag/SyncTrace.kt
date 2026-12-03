@@ -23,6 +23,8 @@ data class SyncTrace(
     var status: StatusTrace? = null,
     /** Ошибка, прервавшая прогон целиком (класс исключения или текст). */
     var error: String? = null,
+    /** Подключение прогона: server или pc (null — трасса до S10, ПК). Трасса другого подключения на экране не показывается. */
+    var mode: String? = null,
 )
 
 @Serializable
@@ -30,12 +32,15 @@ data class LocateTrace(
     val ok: Boolean,
     val host: String? = null,
     val port: Int? = null,
-    /** last — по последнему адресу, mdns — найден заново по mDNS. */
+    /** last — по последнему адресу, mdns — найден заново по mDNS, server — сервер по адресу из QR. */
     val via: String? = null,
     val mdnsSeen: Int = 0,
     val pinMismatch: Boolean = false,
     val reason: String? = null,
     val ms: Long = 0,
+    /** Сервер: причина ошибки — dns, tls, timeout, rate_limited, http, network. */
+    val kind: String? = null,
+    val http: Int = 0,
 )
 
 @Serializable
@@ -45,6 +50,7 @@ data class HelloTrace(
     val name: String,
     val paired: Boolean,
     val features: List<String> = emptyList(),
+    val mode: String? = null,
 )
 
 @Serializable
@@ -119,4 +125,6 @@ data class StatusTrace(
     val lastBatchAt: String? = null,
     val problems24h: Int = 0,
     val lastProblem: String? = null,
+    /** Сервер: ответ `GET /mcp` без токена (401 — MCP жив и требует вход; 0 — нет ответа); null — не проверялось. */
+    val mcpProbe: Int? = null,
 )

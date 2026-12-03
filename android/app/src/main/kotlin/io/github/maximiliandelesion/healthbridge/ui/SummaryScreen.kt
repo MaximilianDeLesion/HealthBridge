@@ -48,21 +48,23 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.TileShape
 import io.github.maximiliandelesion.healthbridge.ui.theme.Chevron
 import io.github.maximiliandelesion.healthbridge.ui.theme.look
 
-/** «Сводка»: работает ли связь с ПК и что ушло при последней синхронизации (только счётчики). */
+/** «Сводка»: работает ли связь с сервером или ПК и что ушло при последней синхронизации (только счётчики). */
 @Composable
 fun SummaryScreen(m: AppModel, wide: Boolean, onOpenSync: () -> Unit, onOpenTypes: () -> Unit) {
     val sync = m.sync
-    val pcName = sync.paired?.let { it.name ?: it.host }
+    val pcName = sync.peerName
+    val where = if (sync.isServer) "сервер" else "ПК"
     HbScreen(
         title = "Сводка",
-        subtitle = if (pcName != null) "Данные Samsung Health уходят на ПК «$pcName»" else "Телефон ещё не сопряжён с ПК",
+        subtitle = if (pcName != null && sync.connected) "Данные Samsung Health уходят на $where «$pcName»"
+        else if (sync.isServer) "Телефон ещё не сопряжён с сервером" else "Телефон ещё не сопряжён с ПК",
         wide = wide,
-        heroAside = if (wide && sync.paired != null) {
+        heroAside = if (wide && sync.connected) {
             { HbButton("Синхронизировать сейчас", m.debugActions.onSync, icon = Sym.Sync, enabled = !sync.busy && !m.debug.checking) }
         } else null,
         panes = Panes(
             left = {
-                StatusCard(m, onOpenSync, withButton = sync.paired == null)
+                StatusCard(m, onOpenSync, withButton = !sync.connected)
                 MessageCard(sync)
                 AutoCard(m, onOpenSync)
                 SummaryText(sync.summary)
@@ -80,10 +82,10 @@ fun SummaryScreen(m: AppModel, wide: Boolean, onOpenSync: () -> Unit, onOpenType
             item(key = "rows") {
                 HbListCard {
                     TypesRowContent(m, onOpenTypes)
-                    if (sync.autoEnabled && sync.paired != null) {
+                    if (sync.autoEnabled && sync.connected) {
                         RowDivider()
                         HbRow(
-                            "Следующая проверка", "Автоматически, в домашней сети Wi‑Fi",
+                            "Следующая проверка", if (sync.isServer) "Автоматически, в любой сети" else "Автоматически, в домашней сети Wi‑Fi",
                             leading = { SoftBadge(Sym.Schedule) }, value = sync.nextCheckAt ?: "—",
                         )
                     }
@@ -102,7 +104,7 @@ private fun StatusCard(m: AppModel, onOpenSync: () -> Unit, withButton: Boolean)
     val busy = sync.busy || debug.checking
     val banner = when {
         sync.busy -> Banner(StepStatus.RUNNING, "Идёт синхронизация…")
-        debug.checking -> Banner(StepStatus.RUNNING, "Проверяю ПК…")
+        debug.checking -> Banner(StepStatus.RUNNING, if (sync.isServer) "Проверяю сервер…" else "Проверяю ПК…")
         else -> debug.banner ?: Banner(StepStatus.WAITING, "Собираю состояние…")
     }
     val headline = when (banner.status) {
@@ -110,7 +112,7 @@ private fun StatusCard(m: AppModel, onOpenSync: () -> Unit, withButton: Boolean)
         StepStatus.WARN -> "Работает, есть замечание"
         StepStatus.ERROR -> "Нужно внимание"
         StepStatus.RUNNING -> "Идёт работа"
-        else -> if (sync.paired == null) "ПК не сопряжён" else "Ещё не проверялось"
+        else -> if (!sync.connected) (if (sync.isServer) "Сервер не сопряжён" else "ПК не сопряжён") else "Ещё не проверялось"
     }
     val l = look(banner.status)
     HbCard(spacing = 16.dp) {
@@ -134,7 +136,7 @@ private fun StatusCard(m: AppModel, onOpenSync: () -> Unit, withButton: Boolean)
         val wifiOk = debug.steps.firstOrNull { it.n == 1 }?.status == StepStatus.OK
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatBox("Очередь", "${sync.pending} ${plural(sync.pending, "пакет", "пакета", "пакетов")}", Modifier.weight(1f))
-            StatBox("Wi‑Fi", if (debug.steps.isEmpty()) "—" else if (wifiOk) "есть" else "нет", Modifier.weight(1f))
+            StatBox(if (sync.isServer) "Сеть" else "Wi‑Fi", if (debug.steps.isEmpty()) "—" else if (wifiOk) "есть" else "нет", Modifier.weight(1f))
             StatBox(
                 "Служба",
                 when {
@@ -151,10 +153,10 @@ private fun StatusCard(m: AppModel, onOpenSync: () -> Unit, withButton: Boolean)
             p?.title?.let { Text(if (p.total > 0) "${p.done + 1}/${p.total}: $it" else it, style = HbType.small, color = c.sub) }
         }
         if (withButton) {
-            if (sync.paired != null) {
+            if (sync.connected) {
                 HbButton("Синхронизировать сейчас", m.debugActions.onSync, Modifier.fillMaxWidth(), icon = Sym.Sync, enabled = !busy)
             } else {
-                HbButton("Сопрячь с ПК", onOpenSync, Modifier.fillMaxWidth(), icon = Sym.QrCodeScanner)
+                HbButton(if (sync.isServer) "Сопрячь с сервером" else "Сопрячь с ПК", onOpenSync, Modifier.fillMaxWidth(), icon = Sym.QrCodeScanner)
             }
         }
     }
@@ -250,11 +252,15 @@ private fun TypesRowContent(m: AppModel, onOpenTypes: () -> Unit) {
 @Composable
 private fun AutoCard(m: AppModel, onOpenSync: () -> Unit) {
     val s = m.sync
-    val p = s.paired ?: return
+    if (!s.connected) return
+    val srv = s.server
+    val p = s.paired
     HbListCard {
-        HbRow(p.name ?: p.host, "${p.host}:${p.port}", leading = { SoftBadge(Sym.Computer) }, onClick = onOpenSync, trailing = { Chevron() })
+        if (s.isServer && srv != null) HbRow(srv.name ?: srv.host, srv.url, leading = { SoftBadge(Sym.Cloud) }, onClick = onOpenSync, trailing = { Chevron() })
+        else if (p != null) HbRow(p.name ?: p.host, "${p.host}:${p.port}", leading = { SoftBadge(Sym.Computer) }, onClick = onOpenSync, trailing = { Chevron() })
         RowDivider()
-        HbRow("Отправлять автоматически", "При подключении к Wi‑Fi и каждые 15 минут", trailing = { HbSwitch(s.autoEnabled, m.syncActions.onAuto) })
+        HbRow("Отправлять автоматически", if (s.isServer) "При появлении сети и каждые 15 минут" else "При подключении к Wi‑Fi и каждые 15 минут",
+            trailing = { HbSwitch(s.autoEnabled, m.syncActions.onAuto) })
         if (s.autoEnabled) {
             RowDivider()
             HbRow(

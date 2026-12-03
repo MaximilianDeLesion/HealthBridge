@@ -7,7 +7,12 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.maximiliandelesion.healthbridge.sync.ConnMode
+import io.github.maximiliandelesion.healthbridge.sync.ConnectionSwitch
+import io.github.maximiliandelesion.healthbridge.sync.PairCode
 import io.github.maximiliandelesion.healthbridge.sync.PairLink
+import io.github.maximiliandelesion.healthbridge.sync.ServerLink
+import io.github.maximiliandelesion.healthbridge.sync.ServerPairLink
 import io.github.maximiliandelesion.healthbridge.sync.PcClient
 import io.github.maximiliandelesion.healthbridge.sync.PcHttpException
 import io.github.maximiliandelesion.healthbridge.sync.PcLink
@@ -30,9 +35,21 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
+/** Смена подключения ждёт подтверждения (диалог): что будет потеряно. */
+data class PendingSwitch(val to: ConnMode, val queued: Int, val fromPaired: Boolean)
+
 data class SyncUiState(
     val sdkIncluded: Boolean,
+    /** Сопряжённый ПК (может быть и не активным подключением). */
     val paired: PcLink? = null,
+    /** Активное подключение и сопряжённый сервер (S10). */
+    val mode: ConnMode = ConnMode.PC,
+    val server: ServerLink? = null,
+    /** Сервер: отправлять и через мобильный интернет. */
+    val cellularAllowed: Boolean = true,
+    /** Ручной ввод адреса сервера (`https://…` или ссылка healthbridge://pair…). */
+    val serverUrl: String = "",
+    val pendingSwitch: PendingSwitch? = null,
     val host: String = "",
     val port: String = "8765",
     val key: String = "",
@@ -68,7 +85,15 @@ data class SyncUiState(
     /** ПК недоступен столько попыток подряд; следующая по расписанию. */
     val failCount: Int = 0,
     val nextRetryAt: String? = null,
-)
+) {
+    val isServer: Boolean get() = mode == ConnMode.SERVER
+
+    /** Активное подключение сопряжено. */
+    val connected: Boolean get() = if (isServer) server != null else paired != null
+
+    /** Имя того, куда уходят данные: имя сервера или ПК, иначе адрес. */
+    val peerName: String? get() = if (isServer) server?.let { it.name ?: it.host } else paired?.let { it.name ?: it.host }
+}
 
 class SyncViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SyncStore(app)
@@ -77,6 +102,9 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         SyncUiState(
             sdkIncluded = sdk.included,
             paired = store.pc,
+            mode = store.mode,
+            server = store.server,
+            cellularAllowed = store.cellularAllowed,
             host = store.lastHost,
             port = store.lastPort.toString(),
             days = store.days.toString(),
@@ -103,6 +131,9 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 paired = store.pc,
+                mode = store.mode,
+                server = store.server,
+                cellularAllowed = store.cellularAllowed,
                 autoEnabled = store.autoEnabled,
                 autoStatus = store.autoStatus,
                 pending = SyncRunner.outbox(app).size,
@@ -131,7 +162,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun syncOnOpen() {
         val s = _state.value
-        if (s.paired == null || !store.autoEnabled || !s.localNetworkOk || s.busy || SyncRunner.busy) return
+        if (!s.connected || !store.autoEnabled || (!s.isServer && !s.localNetworkOk) || s.busy || SyncRunner.busy) return
         val recent = store.lastOkAt?.let { java.time.Duration.between(it, java.time.Instant.now()) < OPEN_SYNC_EVERY } == true
         if (recent && SyncRunner.outbox(getApplication()).size == 0) return
         launchBusy { runSync(dryRun = false, forceReconcile = false, source = "открытие приложения") }
@@ -219,39 +250,170 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Шаг 2: сопряжение по одноразовому ключу; отпечаток запоминается и дальше проверяется при каждом соединении. */
-    fun pair() = launchBusy {
+    fun pair() {
         val s = _state.value
-        val fp = s.checkedFp ?: throw IllegalStateException("сначала «Проверить ПК»")
-        val port = s.port.toIntOrNull() ?: throw IllegalArgumentException("порт")
-        if (s.key.length != 8) throw IllegalArgumentException("ключ — 8 символов")
-        doPair(s.host, port, fp, s.key, s.checkedName)
+        val fp = s.checkedFp
+        val port = s.port.toIntOrNull()
+        val problem = when {
+            fp == null -> "сначала «Проверить ПК»"
+            port == null -> "Проверьте поле: порт"
+            s.key.length != 8 -> "Проверьте поле: ключ — 8 символов"
+            else -> null
+        }
+        if (problem != null) {
+            _state.update { it.copy(message = problem) }
+            return
+        }
+        requestMode(ConnMode.PC) { doPair(s.host, port!!, fp!!, s.key, s.checkedName) }
     }
 
     /**
-     * QR-код с ПК (A-14): в нём адрес, порт, отпечаток и ключ — соединение сразу проверяется по отпечатку
-     * из кода, сверять глазами не нужно. Затем первая синхронизация.
+     * QR-код (A-14): ПК — адрес, порт, отпечаток и ключ, соединение сразу проверяется по отпечатку из кода; сервер —
+     * адрес `https://…` и ключ, сертификат проверяет система. Код другого подключения, чем активное, — сначала смена
+     * подключения (с предупреждением). Затем первая синхронизация.
      */
     fun onScanned(text: String?) {
-        val link = text?.let(PairLink::parse)
-        if (link?.fp == null || link.key.isNullOrBlank()) {
-            _state.update { it.copy(message = "Это не QR-код сопряжения HealthBridge — откройте на ПК «Сопрячь телефон…» в меню иконки") }
+        when (val code = text?.let(PairCode::parse)) {
+            is PairCode.Server -> {
+                val key = code.link.key
+                if (key.isNullOrBlank()) {
+                    _state.update { it.copy(message = "В QR-коде сервера нет ключа — выполните на сервере healthbridge pair ещё раз") }
+                    return
+                }
+                _state.update { it.copy(serverUrl = code.link.url, key = key, message = null) }
+                requestMode(ConnMode.SERVER) { doPairServer(code.link.url, key, code.link.name) }
+            }
+            is PairCode.Pc -> {
+                val link = code.link
+                if (link.fp == null || link.key.isNullOrBlank()) {
+                    _state.update { it.copy(message = NOT_A_CODE) }
+                    return
+                }
+                _state.update { it.copy(host = link.host, port = link.port.toString(), key = link.key, checkedFp = link.fp,
+                    checkedName = link.name, fpFromLink = true, message = null) }
+                requestMode(ConnMode.PC) {
+                    val hello = PcClient(link.host, link.port, link.fp).hello()
+                    doPair(link.host, link.port, link.fp, link.key, hello.name.ifBlank { link.name })
+                }
+            }
+            null -> _state.update { it.copy(message = NOT_A_CODE) }
+        }
+    }
+
+    /** Ручной ввод адреса сервера: `https://…`, имя хоста или вставленная ссылка healthbridge://pair…&m=server. */
+    fun onServerUrl(v: String) {
+        val code = (PairCode.parse(v) as? PairCode.Server)?.link
+        if (code != null) _state.update { it.copy(serverUrl = code.url, key = code.key ?: it.key, message = null) }
+        else _state.update { it.copy(serverUrl = v.trim()) }
+    }
+
+    /** Ручное сопряжение с сервером: адрес и ключ; сверять отпечаток не нужно — сертификат проверяет система. */
+    fun pairServer() {
+        val s = _state.value
+        val url = ServerPairLink.normalizeUrl(s.serverUrl)
+        if (url == null) {
+            _state.update { it.copy(message = "Адрес сервера — https://<имя> (http:// не подходит: данные идут только по TLS)") }
             return
         }
-        _state.update { it.copy(host = link.host, port = link.port.toString(), key = link.key, checkedFp = link.fp,
-            checkedName = link.name, fpFromLink = true, message = null) }
-        launchBusy {
-            val hello = PcClient(link.host, link.port, link.fp).hello()
-            doPair(link.host, link.port, link.fp, link.key, hello.name.ifBlank { link.name })
+        if (s.key.length != 8) {
+            _state.update { it.copy(message = "Проверьте поле: ключ — 8 символов") }
+            return
         }
+        requestMode(ConnMode.SERVER) { doPairServer(url, s.key, null) }
+    }
+
+    private suspend fun doPairServer(url: String, key: String, name: String?) {
+        val client = PcClient.forServer(url)
+        val hello = client.hello()
+        val res = client.pair(key, store.deviceId, deviceName)
+        val link = ServerLink(url, hello.name.ifBlank { name ?: "" }.ifBlank { null }, res.deviceToken)
+        store.server = link
+        store.mode = ConnMode.SERVER
+        store.resetSyncState()
+        store.clearFailures()
+        _state.update { it.copy(server = link, mode = ConnMode.SERVER, key = "", serverUrl = url, summary = null,
+            message = "Сопряжено с сервером ${link.name ?: link.host}. Первая загрузка…") }
+        runSync(dryRun = false, forceReconcile = false)
+        SyncScheduler.ensure(getApplication())
+        refreshAuto()
+    }
+
+    /** Действие, ждущее подтверждения смены подключения (сопряжение по QR или ничего — выбор в настройках). */
+    private var afterSwitch: (suspend () -> Unit)? = null
+
+    /**
+     * Сделать [to] активным подключением, затем выполнить [then]. Если есть что терять (очередь, сопряжённое активное
+     * подключение) — сначала диалог ([SyncUiState.pendingSwitch]); иначе сразу.
+     */
+    private fun requestMode(to: ConnMode, then: (suspend () -> Unit)?) {
+        val app = getApplication<Application>()
+        if (store.mode == to) {
+            then?.let { launchBusy(it) }
+            return
+        }
+        val outbox = SyncRunner.outbox(app)
+        if (ConnectionSwitch.needsWarning(store, outbox, to)) {
+            afterSwitch = then
+            _state.update { it.copy(pendingSwitch = PendingSwitch(to, outbox.size, store.endpoint != null)) }
+            return
+        }
+        switchNow(to)
+        then?.let { launchBusy(it) }
+    }
+
+    /** Выбор подключения в «Настройки → Подключение». */
+    fun selectMode(to: ConnMode) = requestMode(to, null)
+
+    fun confirmSwitch() {
+        val p = _state.value.pendingSwitch ?: return
+        val then = afterSwitch
+        afterSwitch = null
+        _state.update { it.copy(pendingSwitch = null) }
+        if (SyncRunner.busy) {
+            _state.update { it.copy(message = "Идёт синхронизация — смените подключение, когда она закончится") }
+            return
+        }
+        switchNow(p.to)
+        when {
+            then != null -> launchBusy(then)
+            // Новое место уже сопряжено — первичная загрузка и сверка сразу.
+            store.endpoint != null -> launchBusy { runSync(dryRun = false, forceReconcile = true, source = "смена подключения") }
+        }
+    }
+
+    fun cancelSwitch() {
+        afterSwitch = null
+        _state.update { it.copy(pendingSwitch = null) }
+    }
+
+    private fun switchNow(to: ConnMode) {
+        val app = getApplication<Application>()
+        ConnectionSwitch.apply(store, SyncRunner.outbox(app), to)
+        io.github.maximiliandelesion.healthbridge.work.BgLog.of(app).add("настройка", "подключение: ${to.titleRu}; очередь очищена, отметки чтения сброшены")
+        SyncScheduler.ensure(app, "смена подключения")
+        _state.update {
+            it.copy(mode = to, summary = null, checkedFp = null, fpFromLink = false,
+                message = "Подключение: ${to.titleRu}" + if (store.endpoint == null) ". Сопрягите телефон на вкладке «Синхронизация»" else "")
+        }
+        refreshAuto()
+        onRunFinished?.invoke()
+    }
+
+    fun setCellular(enabled: Boolean) {
+        store.cellularAllowed = enabled
+        SyncScheduler.ensure(getApplication(), "настройка")
+        refreshAuto()
     }
 
     private suspend fun doPair(host: String, port: Int, fp: String, key: String, name: String?) {
         val res = PcClient(host, port, fp).pair(key, store.deviceId, deviceName)
         val link = PcLink(host, port, fp, name, res.deviceToken)
         store.pc = link
+        store.mode = ConnMode.PC
         store.lastHost = host
         store.lastPort = port
         store.resetSyncState()
+        store.clearFailures()
         _state.update { it.copy(paired = link, key = "", summary = null, message = "Сопряжено с ${name ?: host}. Первая загрузка…") }
         // Первая (полная) загрузка — сразу, с экрана; дальше — автоматически в фоне.
         runSync(dryRun = false, forceReconcile = false)
@@ -259,13 +421,18 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         refreshAuto()
     }
 
+    /** Забыть активное подключение (второе сопряжение остаётся). */
     fun forget() {
         val app = getApplication<Application>()
-        store.pc = null
+        val server = store.mode == ConnMode.SERVER
+        if (server) store.server = null else store.pc = null
         store.clearFailures()
         SyncScheduler.cancel(app)
         SyncRunner.outbox(app).clear()
-        _state.update { it.copy(paired = null, checkedFp = null, fpFromLink = false, message = "ПК забыт. Отзовите устройство и на ПК: healthbridge revoke") }
+        _state.update {
+            if (server) it.copy(server = null, message = "Сервер забыт. Отзовите устройство и на сервере: healthbridge revoke")
+            else it.copy(paired = null, checkedFp = null, fpFromLink = false, message = "ПК забыт. Отзовите устройство и на ПК: healthbridge revoke")
+        }
         refreshAuto()
     }
 
@@ -301,10 +468,24 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        const val NOT_A_CODE = "Это не QR-код сопряжения HealthBridge — откройте на ПК «Сопрячь телефон…» в меню иконки или выполните healthbridge pair на сервере"
         val OPEN_SYNC_EVERY: java.time.Duration = java.time.Duration.ofMinutes(5)
     }
 
-    private fun describe(e: Exception): String = when (e) {
+    private fun describe(e: Exception): String = if (store.mode == ConnMode.SERVER) describeServer(e) else describePc(e)
+
+    private fun describeServer(e: Exception): String = when (e) {
+        is PcHttpException -> when (e.code) {
+            "pair_key_invalid" -> "Ключ неверный, использован или истёк — выполните на сервере healthbridge pair ещё раз"
+            "unauthorized" -> "Сервер не узнаёт телефон (отозван?) — сопрягите заново"
+            "rate_limited" -> "Сервер временно ограничил попытки (429) — подождите несколько минут"
+            else -> "Сервер ответил ${e.status} ${e.code}"
+        }
+        is IOException -> io.github.maximiliandelesion.healthbridge.sync.ServerLocator.classify(e).reason
+        else -> "Ошибка: ${e.javaClass.simpleName}"
+    }
+
+    private fun describePc(e: Exception): String = when (e) {
         is IllegalArgumentException -> "Проверьте поле: ${e.message}"
         is IllegalStateException -> e.message ?: "Ошибка"
         is PcHttpException -> when (e.code) {

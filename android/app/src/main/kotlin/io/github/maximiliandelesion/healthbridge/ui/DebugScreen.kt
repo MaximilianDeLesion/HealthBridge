@@ -61,7 +61,7 @@ fun DebugScreen(state: DebugUiState, sync: SyncUiState, actions: DebugActions, w
     val steps = ChainBuilder.applyBusy(state.steps, busyStep)
     HbScreen(
         title = "Отладка",
-        subtitle = if (wide || tab == 0) "Цепочка телефон → ПК → Claude" else "Журнал событий, новые сверху",
+        subtitle = if (wide || tab == 0) (if (sync.isServer) "Цепочка телефон → сервер → Claude" else "Цепочка телефон → ПК → Claude") else "Журнал событий, новые сверху",
         wide = wide,
         actions = {
             IconButton(onClick = actions.onCopyReport) { Icon(Sym.ContentCopy, contentDescription = "Скопировать отчёт отладки", tint = Hb.colors.ink) }
@@ -88,18 +88,19 @@ fun DebugScreen(state: DebugUiState, sync: SyncUiState, actions: DebugActions, w
 
 @Composable
 private fun ChainButtons(state: DebugUiState, sync: SyncUiState, actions: DebugActions, busy: Boolean, compact: Boolean) {
-    val paired = sync.paired != null
+    val paired = sync.connected
+    val check = if (sync.isServer) "Проверить сервер" else "Проверить ПК"
     if (compact) {
         ButtonFlow {
             HbButton("Синхронизировать", actions.onSync, icon = Sym.Sync, enabled = !busy && paired)
-            HbButton("Проверить ПК", actions.onCheck, icon = Sym.Lan, kind = BtnKind.TONAL, enabled = !busy && paired)
+            HbButton(check, actions.onCheck, icon = if (sync.isServer) Sym.Cloud else Sym.Lan, kind = BtnKind.TONAL, enabled = !busy && paired)
             HbButton("Пробный прогон", actions.onDryRun, icon = Sym.Science, kind = BtnKind.TONAL, enabled = !busy)
         }
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            HbButton("Проверить ПК", actions.onCheck, Modifier.weight(1f), kind = BtnKind.TONAL, enabled = !busy && paired)
+            HbButton(check, actions.onCheck, Modifier.weight(1f), kind = BtnKind.TONAL, enabled = !busy && paired)
             HbButton("Синхронизировать", actions.onSync, Modifier.weight(1f), enabled = !busy && paired)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -115,7 +116,7 @@ private fun ChainPart(state: DebugUiState, sync: SyncUiState, steps: List<ChainS
     StatusBanner(b.status, b.title, b.text)
     if (withButtons) ChainButtons(state, sync, actions, busy, compact = false)
     Note(
-        "«Пробный прогон» проходит всю цепочку: читает данные, собирает пакеты, ПК проверяет их и ничего не сохраняет. " +
+        "«Пробный прогон» проходит всю цепочку: читает данные, собирает пакеты, " + (if (sync.isServer) "сервер" else "ПК") + " проверяет их и ничего не сохраняет. " +
             "В отчёте нет значений здоровья — только статусы, коды и счётчики.",
     )
     if (busy) {
@@ -128,7 +129,7 @@ private fun ChainPart(state: DebugUiState, sync: SyncUiState, steps: List<ChainS
     HbListCard {
         steps.forEachIndexed { i, s ->
             if (i > 0) RowDivider()
-            StepRow(s, s.n in state.expanded || s.status == StepStatus.ERROR || s.status == StepStatus.WARN, busy, actions)
+            StepRow(s, s.n in state.expanded || s.status == StepStatus.ERROR || s.status == StepStatus.WARN, busy, actions, sync.isServer)
         }
     }
     if (state.preview.isNotEmpty()) {
@@ -152,7 +153,7 @@ private fun ChainPart(state: DebugUiState, sync: SyncUiState, steps: List<ChainS
 }
 
 @Composable
-private fun StepRow(s: ChainStep, open: Boolean, busy: Boolean, actions: DebugActions) {
+private fun StepRow(s: ChainStep, open: Boolean, busy: Boolean, actions: DebugActions, server: Boolean = false) {
     val c = Hb.colors
     val l = look(s.status)
     Row(
@@ -171,7 +172,7 @@ private fun StepRow(s: ChainStep, open: Boolean, busy: Boolean, actions: DebugAc
                 s.hint?.let { Text("Что сделать: $it", style = HbType.small, color = c.ink) }
                 if (s.status == StepStatus.ERROR || s.status == StepStatus.WARN) {
                     ButtonFlow {
-                        s.action?.let { a -> HbButton(a.titleRu, { actions.onStepAction(a) }, enabled = !busy, small = true) }
+                        s.action?.let { a -> HbButton(a.title(server), { actions.onStepAction(a) }, enabled = !busy, small = true) }
                         val retry = retryActionFor(s.n)
                         if (retry != s.action) HbButton("Повторить с этого шага", { actions.onStepAction(retry) }, kind = BtnKind.OUTLINE, enabled = !busy, small = true)
                     }

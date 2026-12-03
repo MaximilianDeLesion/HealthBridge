@@ -124,6 +124,8 @@ data class HelloResponse(
     val paired: Boolean = false,
     /** Необязательные возможности приёмника (docs/PROTOCOL.md, GET /v1/hello): deleted, present, dry_run. */
     val features: List<String> = emptyList(),
+    /** `server` — приёмник на VPS, `pc` или нет поля — на ПК (docs/PROTOCOL.md «Сервер на VPS»). */
+    val mode: String? = null,
 )
 
 @Serializable

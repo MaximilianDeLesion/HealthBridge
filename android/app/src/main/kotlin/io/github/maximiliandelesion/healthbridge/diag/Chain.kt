@@ -1,5 +1,7 @@
 package io.github.maximiliandelesion.healthbridge.diag
 
+import io.github.maximiliandelesion.healthbridge.sync.PcClient
+import io.github.maximiliandelesion.healthbridge.sync.SyncEngine
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -16,8 +18,8 @@ enum class StepStatus(val titleRu: String, val mark: String) {
 }
 
 /** Что можно сделать прямо с экрана, чтобы исправить шаг. */
-enum class StepAction(val titleRu: String) {
-    WIFI_SETTINGS("Настройки Wi-Fi"),
+enum class StepAction(val titleRu: String, val serverTitleRu: String = titleRu) {
+    WIFI_SETTINGS("Настройки Wi-Fi", "Настройки сети"),
     SDK_PERMISSIONS("Разрешения Samsung Health"),
     HC_PERMISSIONS("Разрешения Health Connect"),
     INSTALL_HC("Установить Health Connect"),
@@ -25,9 +27,12 @@ enum class StepAction(val titleRu: String) {
     NOTIFICATIONS("Разрешить уведомления"),
     BATTERY("Разрешить работу в фоне"),
     PAIR("Сопрячь заново"),
-    CHECK_PC("Проверить ПК"),
+    CHECK_PC("Проверить ПК", "Проверить сервер"),
     DRY_RUN("Пробный прогон"),
     SYNC("Синхронизировать"),
+    ;
+
+    fun title(server: Boolean) = if (server) serverTitleRu else titleRu
 }
 
 data class ChainStep(
@@ -77,7 +82,15 @@ data class EnvSnapshot(
     val failCount: Int = 0,
     val failSinceMs: Long? = null,
     val nextRetryMs: Long? = null,
-)
+    /** Активное подключение: pc или server (S10). */
+    val mode: String = "pc",
+    /** Сервер: разрешена отправка через мобильный интернет. */
+    val cellularAllowed: Boolean = true,
+    /** Адрес сопряжённого сервера (`https://<host>`) — для подсказок шагов 5 и 10. */
+    val serverUrl: String? = null,
+) {
+    val server: Boolean get() = mode == "server"
+}
 
 /** Плашка D-1: одна строка состояния и, если есть, что сделать. */
 data class Banner(val status: StepStatus, val title: String, val text: String? = null, val step: Int? = null)
@@ -93,12 +106,23 @@ object ChainBuilder {
         "Wi-Fi", "Разрешения", "Источники данных", "Чтение", "Поиск ПК",
         "Связь и сопряжение", "Сборка пакета", "Отправка", "Подтверждение ПК", "MCP на ПК",
     )
+    /** Шаги для подключения «Сервер» (docs/PROTOCOL.md «Выбор подключения на телефоне»). */
+    val SERVER_TITLES = listOf(
+        "Сеть", "Разрешения", "Источники данных", "Чтение", "Адрес сервера",
+        "Связь и сопряжение", "Сборка пакета", "Отправка", "Подтверждение сервера", "MCP на сервере",
+    )
+
+    fun titles(env: EnvSnapshot) = if (env.server) SERVER_TITLES else TITLES
+    const val RESTART_SERVER = "Обновите и перезапустите HealthBridge на сервере (docs/SERVER.md)."
     const val MAX_QUEUE_BYTES = 200L * 1024 * 1024
     const val WARN_QUEUE_BYTES = MAX_QUEUE_BYTES / 5 * 4
 
     /** [busyStep] — идёт прогон: этот шаг «выполняется», следующие «ожидают». */
     fun build(env: EnvSnapshot, trace: SyncTrace?, busyStep: Int? = null): List<ChainStep> =
-        applyBusy(listOf(wifi(env), permissions(env), sources(env)) + traceSteps(trace, env), busyStep)
+        applyBusy(listOf(if (env.server) network(env) else wifi(env), permissions(env), sources(env)) + traceSteps(forMode(trace, env), env), busyStep)
+
+    /** Трасса другого подключения (до смены) к текущей цепочке не относится. Трасса без [SyncTrace.mode] — ПК. */
+    fun forMode(trace: SyncTrace?, env: EnvSnapshot): SyncTrace? = trace?.takeIf { (it.mode ?: "pc") == env.mode }
 
     fun applyBusy(steps: List<ChainStep>, busyStep: Int?): List<ChainStep> {
         if (busyStep == null) return steps
@@ -111,11 +135,13 @@ object ChainBuilder {
         }
     }
 
-    fun banner(steps: List<ChainStep>, env: EnvSnapshot, trace: SyncTrace?): Banner {
+    fun banner(steps: List<ChainStep>, env: EnvSnapshot, traceAny: SyncTrace?): Banner {
+        val trace = forMode(traceAny, env)
+        val check = if (env.server) "Проверить сервер" else "Проверить ПК"
         val err = steps.firstOrNull { it.status == StepStatus.ERROR }
         if (err != null) return Banner(StepStatus.ERROR, "Шаг ${err.n}. ${err.title}: ${err.problem ?: "ошибка"}", err.hint, err.n)
         if (steps.any { it.status == StepStatus.RUNNING }) return Banner(StepStatus.RUNNING, "Идёт проверка цепочки…")
-        if (trace == null) return Banner(StepStatus.WAITING, "Цепочка ещё не проверялась", "Нажмите «Проверить ПК» или «Пробный прогон».")
+        if (trace == null) return Banner(StepStatus.WAITING, "Цепочка ещё не проверялась", "Нажмите «$check» или «Пробный прогон».")
         val warn = steps.firstOrNull { it.status == StepStatus.WARN }
         val queue = if (env.queueBatches > 0) " В очереди на телефоне пакетов: ${env.queueBatches}." else ""
         if (warn != null) return Banner(StepStatus.WARN, "Работает, но есть замечание — шаг ${warn.n}. ${warn.title}: ${warn.problem ?: ""}",
@@ -123,7 +149,7 @@ object ChainBuilder {
         val last = when (trace.kind) {
             "sync" -> "последняя синхронизация ${fmtMs(trace.finishedMs ?: trace.atMs)}"
             "dry_run" -> "пробный прогон ${fmtMs(trace.finishedMs ?: trace.atMs)}"
-            else -> "проверка ПК ${fmtMs(trace.finishedMs ?: trace.atMs)}"
+            else -> (if (env.server) "проверка сервера " else "проверка ПК ") + fmtMs(trace.finishedMs ?: trace.atMs)
         }
         return Banner(StepStatus.OK, "Все шаги успешны: $last", queue.trim().ifEmpty { null })
     }
@@ -147,18 +173,36 @@ object ChainBuilder {
         }
     }
 
+    /** Шаг 1 для сервера: подходит любая сеть с интернетом; мобильная — если разрешена настройкой. */
+    private fun network(env: EnvSnapshot): ChainStep {
+        val t = SERVER_TITLES[0]
+        val kind = when {
+            env.wifi -> "Wi-Fi"
+            env.cellular -> "мобильная сеть"
+            else -> "сеть"
+        } + (if (env.unmetered) "" else " с тарификацией") + (if (env.vpn) ", включён VPN" else "")
+        return when {
+            env.noNetwork -> ChainStep(1, t, StepStatus.ERROR, env.nowMs, "сети нет", "Телефон не подключён ни к какой сети.",
+                "Включите Wi-Fi или мобильный интернет: данные ждут в очереди и уйдут, когда появится сеть.", StepAction.WIFI_SETTINGS)
+            !env.cellularAllowed && !env.unmetered -> ChainStep(1, t, StepStatus.WARN, env.nowMs, kind,
+                "Отправка через мобильный интернет выключена — в этой сети фоновая синхронизация ждёт Wi-Fi.",
+                "Если нужно отправлять и здесь: Настройки → Подключение → «Через мобильный интернет».")
+            else -> ChainStep(1, t, StepStatus.OK, env.nowMs, kind)
+        }
+    }
+
     private fun permissions(env: EnvSnapshot): ChainStep {
         val t = TITLES[1]
         val detail = buildList {
             if (env.sdkIncluded) add("Samsung Health: " + (env.sdkGranted?.let { "$it из ${env.sdkTotal} типов" } ?: "не проверено"))
             if (env.hcStatus == "available") add("Health Connect: ${env.hcGranted} из ${env.hcTotal}")
-            add("локальная сеть: " + yes(env.localNetworkOk))
+            if (!env.server) add("локальная сеть: " + yes(env.localNetworkOk))
             add("уведомления: " + yes(env.notificationsOk))
             add("батарея: " + if (env.batteryOk) "без ограничений" else "оптимизируется")
         }.joinToString("; ")
         fun s(st: StepStatus, problem: String, hint: String, a: StepAction) = ChainStep(2, t, st, env.nowMs, detail, problem, hint, a)
         return when {
-            !env.localNetworkOk -> s(StepStatus.ERROR, "Нет доступа к локальной сети — телефон не увидит ПК.",
+            !env.server && !env.localNetworkOk -> s(StepStatus.ERROR, "Нет доступа к локальной сети — телефон не увидит ПК.",
                 "Нажмите кнопку и разрешите «Устройства поблизости / локальная сеть».", StepAction.LOCAL_NETWORK)
             env.sdkIncluded && env.sdkError == null && env.sdkGranted == 0 -> s(StepStatus.ERROR,
                 "Samsung Health не дал разрешений на чтение ни одного типа.",
@@ -169,7 +213,7 @@ object ChainBuilder {
                 "Samsung может усыплять HealthBridge в фоне — тогда данные не уйдут, пока приложение закрыто.",
                 "Нажмите кнопку, затем в настройках приложения: Батарея → «Без ограничений».", StepAction.BATTERY)
             !env.notificationsOk && env.autoEnabled && env.reliableEnabled -> s(StepStatus.WARN,
-                "Уведомления выключены — не видно, работает ли служба «HealthBridge: связь с ПК».",
+                "Уведомления выключены — не видно, работает ли служба «HealthBridge: связь с " + (if (env.server) "сервером" else "ПК") + "».",
                 "Разрешите уведомления (служба работает и без них).", StepAction.NOTIFICATIONS)
             env.sdkIncluded && env.sdkGranted != null && env.sdkGranted < env.sdkTotal -> s(StepStatus.WARN,
                 "Samsung Health разрешил не все типы: ${env.sdkGranted} из ${env.sdkTotal}.",
@@ -213,21 +257,27 @@ object ChainBuilder {
 
     fun traceSteps(trace: SyncTrace?, env: EnvSnapshot): List<ChainStep> {
         val at = trace?.let { it.finishedMs ?: it.atMs }
-        val waitHint = "Нажмите «Проверить ПК», «Пробный прогон» или «Синхронизировать сейчас»."
+        val srv = env.server
+        val peer = if (srv) "сервер" else "ПК"
+        val peerCap = if (srv) "Сервер" else "ПК"
+        val onPeer = if (srv) "на сервере" else "на ПК"
+        val titles = titles(env)
+        val waitHint = "Нажмите «" + (if (srv) "Проверить сервер" else "Проверить ПК") + "», «Пробный прогон» или «Синхронизировать сейчас»."
         fun waiting(n: Int, detail: String = "ещё не выполнялся") =
-            ChainStep(n, TITLES[n - 1], StepStatus.WAITING, null, detail, hint = waitHint)
+            ChainStep(n, titles[n - 1], StepStatus.WAITING, null, detail, hint = waitHint)
         fun st(n: Int, s: StepStatus, detail: String, problem: String? = null, hint: String? = null, a: StepAction? = null) =
-            ChainStep(n, TITLES[n - 1], s, at, detail, problem, hint, a)
+            ChainStep(n, titles[n - 1], s, at, detail, problem, hint, a)
 
         val out = ArrayList<ChainStep>()
         // 4. Чтение
         val read = trace?.read
         out += when {
             trace == null -> waiting(4)
-            trace.kind == "check" -> st(4, StepStatus.SKIPPED, "«Проверить ПК» данные не читает")
+            trace.kind == "check" -> st(4, StepStatus.SKIPPED, "проверка связи данные не читает")
             read == null -> st(4, StepStatus.SKIPPED, "не читалось" + (trace.error?.let { ": $it" } ?: ""))
             read.stoppedBeforeRead -> st(4, StepStatus.SKIPPED,
-                "новые данные не читались: ПК недоступен — они ждут в Samsung Health и прочитаются после включения ПК")
+                if (srv) "новые данные не читались: сервер недоступен — они ждут в Samsung Health и прочитаются, когда он ответит"
+                else "новые данные не читались: ПК недоступен — они ждут в Samsung Health и прочитаются после включения ПК")
             else -> {
                 val bad = read.types.filter { it.error != null }
                 val recs = read.types.sumOf { it.records }
@@ -249,7 +299,24 @@ object ChainBuilder {
         }
         // 5. Поиск ПК
         val loc = trace?.locate
-        out += when {
+        out += if (srv) when {
+            env.tokenBroken -> st(5, StepStatus.ERROR, "—", "Сохранённый токен сервера не расшифровывается (ключ телефона сброшен).",
+                "Сопрягите телефон заново по QR-коду сервера.", StepAction.PAIR)
+            !env.paired -> ChainStep(5, titles[4], StepStatus.ERROR, env.nowMs, "сервер не сопряжён", "Телефон ещё не сопряжён с сервером.",
+                "В терминале сервера (по SSH): healthbridge pair; на телефоне — «Сканировать QR-код сервера».", StepAction.PAIR)
+            trace == null || loc == null -> waiting(5)
+            loc.ok -> st(5, StepStatus.OK, "${loc.host} — ответил за ${secs(loc.ms)}")
+            loc.kind == "tls" -> st(5, StepStatus.WARN, "${loc.host}: имя найдено, но сертификат не принят",
+                "Сервер найден, но его сертификат не прошёл проверку (см. шаг 6).")
+            else -> st(5, StepStatus.ERROR, "${loc.host}" + when (loc.kind) {
+                "dns" -> ": имя не находится в DNS"
+                "rate_limited" -> ": ответ 429"
+                "http" -> ": ответ ${loc.http}"
+                else -> ": нет ответа"
+            }, (loc.reason ?: "Сервер не ответил.") + failText(env),
+                if (loc.kind == "rate_limited") "Подождите 10 минут: ограничение снимется само."
+                else "Данные не теряются: они ждут на телефоне и уйдут, когда сервер ответит.", StepAction.CHECK_PC)
+        } else when {
             env.tokenBroken -> st(5, StepStatus.ERROR, "—", "Сохранённый токен ПК не расшифровывается (ключ телефона сброшен).",
                 "Сопрягите телефон заново по QR-коду.", StepAction.PAIR)
             !env.paired -> ChainStep(5, TITLES[4], StepStatus.ERROR, env.nowMs, "ПК не сопряжён", "Телефон ещё не сопряжён с ПК.",
@@ -273,6 +340,23 @@ object ChainBuilder {
         out += when {
             !env.paired || env.tokenBroken -> st(6, StepStatus.SKIPPED, "нет сопряжения")
             trace == null || loc == null -> waiting(6)
+            srv && loc.kind == "tls" -> st(6, StepStatus.ERROR, "сертификат не прошёл проверку системой", loc.reason,
+                "Проверьте на сервере прокси (Caddy) и сертификат Let's Encrypt для этого имени; на телефоне — дату и время.", StepAction.CHECK_PC)
+            srv && (!loc.ok || h == null) -> st(6, StepStatus.SKIPPED, "сервер не ответил (шаг 5)")
+            srv && h != null && h.proto == 1 && !h.paired -> st(6, StepStatus.ERROR, "приёмник ${h.version}, ${h.name}: телефон не узнан",
+                "Сервер не узнаёт телефон: устройство отозвано (healthbridge revoke) или база на сервере создана заново.",
+                "Сопрягите заново: на сервере healthbridge pair, на телефоне — «Сканировать QR-код сервера».", StepAction.PAIR)
+            srv && h != null && h.proto == 1 -> {
+                val missing = listOf("deleted", "present", "dry_run").filter { it !in h.features }
+                val detail = "${h.name}: приёмник ${h.version}, протокол ${h.proto}, сертификат проверен системой, телефон узнан"
+                when {
+                    h.mode == "pc" -> st(6, StepStatus.WARN, detail, "По адресу сервера отвечает приёмник в режиме ПК, а не server.",
+                        "Проверьте настройки приёмника на сервере (режим server, docs/SERVER.md).")
+                    missing.isNotEmpty() -> st(6, StepStatus.WARN, detail,
+                        "Приёмник на сервере устарел (нет: ${missing.joinToString()}) — удаления или пробный прогон не работают.", RESTART_SERVER)
+                    else -> st(6, StepStatus.OK, detail)
+                }
+            }
             loc.pinMismatch -> st(6, StepStatus.ERROR, "отпечаток сертификата не совпал",
                 "Отпечаток сертификата ПК не совпал с запомненным при сопряжении.",
                 "Если вы переустанавливали приёмник или сменили ПК — сопрягите заново по QR-коду. Если нет — это чужое устройство в сети.",
@@ -297,12 +381,14 @@ object ChainBuilder {
         out += when {
             env.queueBytes > MAX_QUEUE_BYTES || b?.queueFull == true -> st(7, StepStatus.ERROR, "очередь ${kb(env.queueBytes)}",
                 "Очередь на телефоне переполнена (больше 200 МБ) — новые данные не читаются.",
-                "Данные не потеряны: они остаются в Samsung Health. Включите ПК и нажмите «Синхронизировать сейчас» — очередь уйдёт, и чтение продолжится.",
+                "Данные не потеряны: они остаются в Samsung Health. " + (if (srv) "Когда сервер станет доступен, нажмите" else "Включите ПК и нажмите") +
+                    " «Синхронизировать сейчас» — очередь уйдёт, и чтение продолжится.",
                 StepAction.SYNC)
             env.queueBytes >= WARN_QUEUE_BYTES -> st(7, StepStatus.WARN, "очередь ${kb(env.queueBytes)} из 200 МБ",
-                "Очередь на телефоне почти заполнена.", "Включите ПК, чтобы очередь ушла; при 200 МБ новые данные перестанут читаться.", StepAction.SYNC)
+                "Очередь на телефоне почти заполнена.", (if (srv) "Очередь уйдёт, когда сервер ответит" else "Включите ПК, чтобы очередь ушла") +
+                    "; при 200 МБ новые данные перестанут читаться.", StepAction.SYNC)
             trace == null -> waiting(7)
-            trace.kind == "check" -> st(7, StepStatus.SKIPPED, "«Проверить ПК» пакеты не собирает$queue")
+            trace.kind == "check" -> st(7, StepStatus.SKIPPED, "проверка связи пакеты не собирает$queue")
             b == null || trace.read?.stoppedBeforeRead == true -> st(7, StepStatus.SKIPPED, "пакеты не собирались$queue")
             b.batches == 0 -> st(7, StepStatus.OK, "новых пакетов нет$queue")
             else -> st(7, StepStatus.OK, "пакетов ${b.batches}: записей ${b.records}, точек ${b.points}; " +
@@ -313,25 +399,25 @@ object ChainBuilder {
         val stopped = s?.stopped ?: trace?.error
         out += when {
             trace == null -> waiting(8)
-            trace.kind == "check" -> st(8, StepStatus.SKIPPED, "«Проверить ПК» пакеты не отправляет")
+            trace.kind == "check" -> st(8, StepStatus.SKIPPED, "проверка связи пакеты не отправляет")
             trace.kind == "dry_run" -> when {
-                loc?.ok != true -> st(8, StepStatus.SKIPPED, "ПК не найден — пакеты проверены только на телефоне")
+                loc?.ok != true -> st(8, StepStatus.SKIPPED, (if (srv) "сервер не ответил" else "ПК не найден") + " — пакеты проверены только на телефоне")
                 s == null -> st(8, StepStatus.SKIPPED, "нечего проверять")
                 s.dryUnsupported -> st(8, StepStatus.WARN, "пробный прогон на ПК недоступен",
-                    "Приёмник на ПК старый и не умеет пробный прогон — пакеты проверены только на телефоне.", RESTART_PC)
+                    "Приёмник $onPeer старый и не умеет пробный прогон — пакеты проверены только на телефоне.", if (srv) RESTART_SERVER else RESTART_PC)
                 s.dryChecked == 0 && s.dryUnchecked > 0 -> st(8, StepStatus.ERROR, "ПК не принял пробные пакеты: ${httpText(s.lastHttp, s.lastCode)}",
-                    "ПК не ответил на пробный пакет.", httpHint(s.lastHttp, s.lastCode))
+                    "$peerCap не ответил на пробный пакет.", httpHint(s.lastHttp, s.lastCode, srv))
                 s.dryChecked == 0 -> st(8, StepStatus.OK, "отправлять нечего")
-                else -> st(8, StepStatus.OK, "ПК проверил пакетов ${s.dryChecked} и ничего не сохранил (пробный прогон), ${secs(s.ms)}" +
+                else -> st(8, StepStatus.OK, "$peerCap проверил пакетов ${s.dryChecked} и ничего не сохранил (пробный прогон), ${secs(s.ms)}" +
                     if (s.dryUnchecked > 0) "; не проверено ${s.dryUnchecked} (лимит 20 пакетов)" else "")
             }
-            stopped?.startsWith("ПК не узнаёт") == true -> st(8, StepStatus.ERROR, httpText(401, "unauthorized"),
-                "ПК не узнаёт телефон (401) — устройство отозвано.", "Сопрягите заново; пакеты ждут в очереди.", StepAction.PAIR)
-            loc?.ok != true -> st(8, StepStatus.SKIPPED, "не отправлялось: ПК не найден" + failText(env) + queue)
+            SyncEngine.isUnauthorized(stopped) -> st(8, StepStatus.ERROR, httpText(401, "unauthorized"),
+                "$peerCap не узнаёт телефон (401) — устройство отозвано.", "Сопрягите заново; пакеты ждут в очереди.", StepAction.PAIR)
+            loc?.ok != true -> st(8, StepStatus.SKIPPED, "не отправлялось: " + (if (srv) "сервер не ответил" else "ПК не найден") + failText(env) + queue)
             s == null -> st(8, StepStatus.SKIPPED, "не отправлялось")
-            s.dropped > 0 -> st(8, StepStatus.ERROR, "отправлено ${s.sent}; ПК отклонил пакетов ${s.dropped} (${s.droppedReason})",
-                "ПК отклонил пакетов: ${s.dropped} (${s.droppedReason}).",
-                if (s.droppedReason?.startsWith("413") == true) "Пакет больше лимита приёмника: увеличьте max_body_bytes в настройках ПК или сообщите об ошибке (отчёт отладки)."
+            s.dropped > 0 -> st(8, StepStatus.ERROR, "отправлено ${s.sent}; $peer отклонил пакетов ${s.dropped} (${s.droppedReason})",
+                "$peerCap отклонил пакетов: ${s.dropped} (${s.droppedReason}).",
+                if (s.droppedReason?.startsWith("413") == true) "Пакет больше лимита приёмника: увеличьте max_body_bytes в настройках " + (if (srv) "сервера" else "ПК") + " или сообщите об ошибке (отчёт отладки)."
                 else "Скопируйте отчёт отладки: в нём коды ошибок. Отклонённые пакеты удалены из очереди, повтор не поможет.")
             stopped != null -> st(8, StepStatus.ERROR, "отправлено ${s.sent}; ${httpText(s.lastHttp, s.lastCode)}; попытка ${s.maxAttempt} из ${s.attempts}" + queue,
                 stopped + failText(env), "Данные остаются в очереди и уйдут при следующей попытке.", StepAction.SYNC)
@@ -345,23 +431,23 @@ object ChainBuilder {
         val sentAny = (s?.sent ?: 0) > 0 || (s?.dryChecked ?: 0) > 0
         out += when {
             trace == null -> waiting(9)
-            c == null || !sentAny -> st(9, StepStatus.SKIPPED, if (trace.kind == "check") "«Проверить ПК» пакеты не отправляет" else "подтверждать нечего")
+            c == null || !sentAny -> st(9, StepStatus.SKIPPED, if (trace.kind == "check") "проверка связи пакеты не отправляет" else "подтверждать нечего")
             else -> {
                 val types = c.byType.entries.take(8).joinToString("; ") { (t, n) -> "$t ${n.accepted}/${n.duplicates}/${n.rejected}" }
                 val detail = (if (dry) "было бы: " else "") + "принято ${c.accepted}, повторов ${c.duplicates}, отклонено ${c.rejected}" +
                     (if (c.deleted > 0) ", скрыто удалённых ${c.deleted}" else "") +
                     (if (types.isNotEmpty()) "\nпо типам (принято/повторов/отклонено): $types" else "") +
-                    if (dry) "\nпробный прогон: на ПК ничего не сохранено" else ""
+                    if (dry) "\nпробный прогон: $onPeer ничего не сохранено" else ""
                 if (c.rejected > 0 || c.errors.any { it.code == "reconcile_refused" }) {
                     val first = c.errors.firstOrNull()?.let { " Первая: ${it.key ?: "?"} — ${it.code}: ${it.message}" } ?: ""
-                    st(9, StepStatus.WARN, detail, "ПК отклонил записей: ${c.rejected} (422, ошибка схемы).$first",
+                    st(9, StepStatus.WARN, detail, "$peerCap отклонил записей: ${c.rejected} (422, ошибка схемы).$first",
                         "Остальные записи приняты. Список ошибок — в отчёте отладки; пришлите его разработчику.")
                 } else st(9, StepStatus.OK, detail)
             }
         }
         // 10. MCP на ПК
         val ps = trace?.status
-        out += when {
+        out += if (srv) serverMcp(trace, ps, env) else when {
             trace == null -> waiting(10)
             ps == null -> st(10, StepStatus.SKIPPED, "статус ПК не запрашивался (ПК недоступен)")
             !ps.ok -> st(10, StepStatus.ERROR, "нет ответа", "ПК не отдал статус: ${ps.error}.", "Проверьте приёмник на ПК. $RESTART_PC", StepAction.CHECK_PC)
@@ -401,13 +487,55 @@ object ChainBuilder {
         return out
     }
 
+    /** Шаг 10 для сервера: база, удалённый MCP (`GET /mcp` без токена) и последний вызов Claude. */
+    private fun serverMcp(trace: SyncTrace?, ps: StatusTrace?, env: EnvSnapshot): ChainStep {
+        val t = SERVER_TITLES[9]
+        val at = trace?.let { it.finishedMs ?: it.atMs }
+        fun st(s: StepStatus, detail: String, problem: String? = null, hint: String? = null, a: StepAction? = null) =
+            ChainStep(10, t, s, at, detail, problem, hint, a)
+        val mcpUrl = (env.serverUrl ?: "https://<адрес сервера>") + "/mcp"
+        val probe = ps?.mcpProbe
+        val detail = ps?.let {
+            "приёмник ${it.version ?: "?"}; в хранилище записей ${it.dbRecords}, всего с точками рядов ${it.totalCounts} (${it.types} типов); " +
+                "MCP: " + when {
+                    probe == null -> "не проверялся"
+                    probe == 0 -> "нет ответа"
+                    PcClient.mcpAlive(probe) -> "отвечает, требует вход ($probe)"
+                    else -> "ответ $probe"
+                } + "; вызов Claude ${iso(it.mcpLastCallAt)}"
+        } ?: ""
+        return when {
+            trace == null -> ChainStep(10, t, StepStatus.WAITING, null, "ещё не выполнялся",
+                hint = "Нажмите «Проверить сервер», «Пробный прогон» или «Синхронизировать сейчас».")
+            ps == null -> st(StepStatus.SKIPPED, "статус сервера не запрашивался (сервер недоступен)")
+            !ps.ok -> st(StepStatus.ERROR, "нет ответа", "Сервер не отдал статус: ${ps.error}.", RESTART_SERVER, StepAction.CHECK_PC)
+            ps.dbOk == false -> st(StepStatus.ERROR, detail, "База данных на сервере не открывается (${ps.dbError}).",
+                "Посмотрите журнал приёмника на сервере (journalctl) и место на диске. $RESTART_SERVER")
+            probe == 404 -> st(StepStatus.ERROR, detail, "Адрес $mcpUrl не настроен в прокси (404).",
+                "Добавьте маршруты /mcp, /authorize, /token, /register и /.well-known/oauth-* в настройки прокси (docs/SERVER.md).")
+            probe != null && (probe == 0 || probe >= 500) -> st(StepStatus.ERROR, detail,
+                "MCP-сервер за прокси не отвечает (" + (if (probe == 0) "нет ответа" else "$probe") + ").",
+                "Запустите на сервере службу healthbridge mcp-http (docs/SERVER.md).", StepAction.CHECK_PC)
+            ps.mcpInstalled == false -> st(StepStatus.ERROR, detail, "Пароль владельца на сервере не задан — войти в коннектор Claude нельзя.",
+                "На сервере: healthbridge set-owner-password (docs/SERVER.md).")
+            probe != null && !PcClient.mcpAlive(probe) -> st(StepStatus.WARN, detail,
+                "MCP по адресу $mcpUrl ответил $probe, а не 401: вход по паролю владельца, похоже, не включён.",
+                "Проверьте OAuth на сервере (docs/SERVER.md): без входа данные доступны любому, кто знает адрес.")
+            ps.mcpLastCallAt == null -> st(StepStatus.WARN, detail, "Claude ещё ни разу не обращался к данным.",
+                "Добавьте в Claude свой коннектор $mcpUrl (Настройки → Коннекторы) и войдите паролем владельца.")
+            ps.problems24h > 0 -> st(StepStatus.WARN, detail, "В журнале приёмника за сутки замечаний: ${ps.problems24h}. Последнее: ${ps.lastProblem}.",
+                "Обычно это 401 от отозванного устройства, 429 или отклонённые записи; подробности — журнал на сервере.")
+            else -> st(StepStatus.OK, detail)
+        }
+    }
+
     private fun mcpDetail(ps: StatusTrace): String = "приёмник ${ps.version ?: "?"}; в хранилище записей ${ps.dbRecords}, всего с точками рядов ${ps.totalCounts} (${ps.types} типов); " +
         "последний пакет ${iso(ps.lastReceiveAt)}; вызов MCP ${iso(ps.mcpLastCallAt)}"
 
     private fun failText(env: EnvSnapshot): String {
         if (env.failCount <= 0) return ""
         val since = env.failSinceMs?.let { " с ${fmtMs(it)}" } ?: ""
-        val next = env.nextRetryMs?.let { "; следующая попытка по расписанию ${fmtMs(it)} (или сразу — кнопкой и при подключении к Wi-Fi)" } ?: ""
+        val next = env.nextRetryMs?.let { "; следующая попытка по расписанию ${fmtMs(it)} (или сразу — кнопкой и при " + (if (env.server) "появлении сети" else "подключении к Wi-Fi") + ")" } ?: ""
         return " Недоступен$since, неудачных попыток подряд: ${env.failCount}$next."
     }
 
@@ -416,12 +544,13 @@ object ChainBuilder {
         else -> "ответ $status" + (code?.let { " $it" } ?: "")
     }
 
-    private fun httpHint(status: Int, code: String?): String = when {
-        status == 0 -> "Нет связи с ПК — проверьте шаг 5."
+    private fun httpHint(status: Int, code: String?, server: Boolean = false): String = when {
+        status == 0 -> (if (server) "Нет связи с сервером" else "Нет связи с ПК") + " — проверьте шаг 5."
         status == 401 -> "Сопрягите заново."
-        status == 404 -> RESTART_PC
+        status == 404 -> if (server) RESTART_SERVER else RESTART_PC
         status == 413 -> "Пакет больше лимита приёмника."
-        status >= 500 -> "Внутренняя ошибка приёмника: «Открыть журнал» в меню иконки на ПК."
+        status == 429 -> "Сервер ограничил запросы — телефон повторит позже."
+        status >= 500 -> if (server) "Внутренняя ошибка приёмника: журнал на сервере (journalctl)." else "Внутренняя ошибка приёмника: «Открыть журнал» в меню иконки на ПК."
         else -> "Скопируйте отчёт отладки (код $status ${code ?: ""})."
     }
 

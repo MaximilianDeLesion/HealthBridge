@@ -33,7 +33,8 @@ object DebugReport {
         }
         appendLine()
         appendLine("Настройки и очередь:")
-        appendLine("  ПК: ${env.pcLabel ?: "не сопряжён"}; токен на телефоне: ${if (tokenEncrypted) "зашифрован (Android Keystore)" else "не зашифрован"}")
+        appendLine("  подключение: " + (if (env.server) "сервер" else "ПК дома") + (if (env.server) "; через мобильный интернет: " + (if (env.cellularAllowed) "да" else "нет") else ""))
+        appendLine("  " + (if (env.server) "сервер" else "ПК") + ": ${env.pcLabel ?: "не сопряжён"}; токен на телефоне: ${if (tokenEncrypted) "зашифрован (Android Keystore)" else "не зашифрован"}")
         appendLine("  Автоматически: ${yes(env.autoEnabled)}; надёжный режим: ${yes(env.reliableEnabled)}; служба работает: ${yes(env.serviceRunning)}")
         appendLine("  Очередь: пакетов ${env.queueBatches}, ${ChainBuilder.kb(env.queueBytes)} из 200 МБ; попыток отправки пакета: $sendAttempts")
         appendLine("  Неудачных попыток подряд: ${env.failCount}" +
@@ -44,7 +45,7 @@ object DebugReport {
             appendLine("Трасса «${t.kind}» ${ChainBuilder.fmtMs(t.atMs)}" + (if (t.source.isNotBlank()) " (${t.source})" else "") +
                 (t.finishedMs?.let { ", ${ChainBuilder.secs(it - t.atMs)}" } ?: ""))
             t.error?.let { appendLine("  ошибка: $it") }
-            t.locate?.let { appendLine("  поиск: ok=${it.ok} ${it.host}:${it.port} via=${it.via} mdns=${it.mdnsSeen} pin_mismatch=${it.pinMismatch} ${it.ms} мс") }
+            t.locate?.let { appendLine("  поиск: ok=${it.ok} ${it.host}:${it.port} via=${it.via} mdns=${it.mdnsSeen} pin_mismatch=${it.pinMismatch}" + (it.kind?.let { k -> " kind=$k http=${it.http}" } ?: "") + " ${it.ms} мс") }
             t.hello?.let { appendLine("  hello: proto=${it.proto} version=${it.version} paired=${it.paired} features=${it.features.joinToString(",")}") }
             t.read?.let { r ->
                 appendLine("  чтение: ${r.types.size} типов, ${r.ms} мс; SDK: ${r.sdkStatus}")
@@ -59,7 +60,7 @@ object DebugReport {
                 c.byType.forEach { (k, v) -> appendLine("    $k: ${v.accepted}/${v.duplicates}/${v.rejected}") }
                 c.errors.forEach { appendLine("    ошибка: ${it.key} ${it.code}: ${it.message}") }
             }
-            t.status?.let { appendLine("  статус ПК: ok=${it.ok} ${it.error ?: ""} version=${it.version} db_ok=${it.dbOk} ${it.dbError ?: ""} records=${it.dbRecords} all=${it.totalCounts} types=${it.types} mcp_installed=${it.mcpInstalled} mcp_call=${it.mcpLastCallAt} last_batch=${it.lastBatchAt} problems_24h=${it.problems24h} last_problem=${it.lastProblem}") }
+            t.status?.let { appendLine("  статус: ok=${it.ok} ${it.error ?: ""} version=${it.version} db_ok=${it.dbOk} ${it.dbError ?: ""} records=${it.dbRecords} all=${it.totalCounts} types=${it.types} mcp_installed=${it.mcpInstalled} mcp_call=${it.mcpLastCallAt} last_batch=${it.lastBatchAt} problems_24h=${it.problems24h} last_problem=${it.lastProblem}" + (it.mcpProbe?.let { p -> " mcp_probe=$p" } ?: "")) }
         }
         appendLine()
         appendLine("Журнал (последние ${log.size}, новые снизу):")

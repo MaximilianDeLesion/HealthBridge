@@ -39,6 +39,8 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.HbField
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbListCard
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbProgress
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbRow
+import io.github.maximiliandelesion.healthbridge.ui.theme.HbSwitch
+import io.github.maximiliandelesion.healthbridge.sync.PcClient
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbScreen
 import io.github.maximiliandelesion.healthbridge.ui.theme.Panes
 import io.github.maximiliandelesion.healthbridge.ui.theme.HbType
@@ -51,23 +53,52 @@ import io.github.maximiliandelesion.healthbridge.ui.theme.Sym
 
 private val Grey = androidx.compose.ui.graphics.Color(0xFF6B6E78)
 
-/** «Настройки»: источники данных, параметры отправки, сведения о приложении. */
+/**
+ * «Настройки»: подключение, источники данных, параметры отправки, сведения о приложении. На широком экране справа —
+ * источники данных или, если выбрано [showConnection], подключение.
+ */
 @Composable
-fun SettingsScreen(m: AppModel, wide: Boolean, onOpenSources: () -> Unit) {
+fun SettingsScreen(
+    m: AppModel,
+    wide: Boolean,
+    onOpenSources: () -> Unit,
+    onOpenConnection: () -> Unit = {},
+    showConnection: Boolean = false,
+    onOpenSync: () -> Unit = {},
+) {
     var edit by rememberSaveable { mutableStateOf<String?>(null) }
     HbScreen(
-        title = "Настройки", subtitle = "Источники данных и параметры отправки", wide = wide,
-        panes = Panes(left = { SettingsGroups(m, null) { edit = it } }, right = { SourcesContent(m) }),
+        title = "Настройки", subtitle = "Подключение, источники данных и параметры отправки", wide = wide,
+        panes = Panes(
+            left = { SettingsGroups(m, if (showConnection) onOpenSources else null, onOpenConnection) { edit = it } },
+            right = { if (showConnection) ConnectionContent(m, onOpenSync) else SourcesContent(m) },
+        ),
     ) {
-        item(key = "groups") { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { SettingsGroups(m, onOpenSources) { edit = it } } }
+        item(key = "groups") { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { SettingsGroups(m, onOpenSources, onOpenConnection) { edit = it } } }
     }
     edit?.let { which -> NumberDialog(m, which) { edit = null } }
 }
 
 @Composable
-private fun SettingsGroups(m: AppModel, onOpenSources: (() -> Unit)?, onEdit: (String) -> Unit) {
+private fun SettingsGroups(m: AppModel, onOpenSources: (() -> Unit)?, onOpenConnection: () -> Unit, onEdit: (String) -> Unit) {
     val sdk = m.sdk
     val hc = m.catalog.healthConnect
+    val s = m.sync
+    SectionLabel("Подключение")
+    HbListCard {
+        HbRow(
+            "Подключение",
+            when {
+                s.isServer && s.server != null -> s.server.host + if (s.cellularAllowed) " · в любой сети" else " · только Wi‑Fi"
+                s.isServer -> "Не сопряжён"
+                s.paired != null -> "${s.paired.name ?: s.paired.host} · домашний Wi‑Fi"
+                else -> "Не сопряжён"
+            },
+            value = s.mode.titleRu,
+            leading = { HbBadge(if (s.isServer) Sym.Cloud else Sym.Computer, Hb.colors.acc) },
+            onClick = onOpenConnection, enabled = !s.busy, trailing = { Chevron() },
+        )
+    }
     SectionLabel("Источники данных")
     HbListCard {
         HbRow(
@@ -153,6 +184,79 @@ private fun NumberDialog(m: AppModel, which: String, onDone: () -> Unit) {
         },
         containerColor = Hb.colors.card,
     )
+}
+
+/** Подэкран «Подключение» на телефоне. */
+@Composable
+fun ConnectionScreen(m: AppModel, onBack: () -> Unit, onOpenSync: () -> Unit) {
+    HbScreen(title = "Подключение", subtitle = "Куда телефон отправляет данные", wide = false, onBack = onBack) {
+        item(key = "connection") { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { ConnectionContent(m, onOpenSync) } }
+    }
+}
+
+/**
+ * Выбор подключения (S10, docs/PROTOCOL.md «Выбор подключения на телефоне»): сервер или ПК дома — у каждого своё
+ * сопряжение; активно одно. Смена подключения очищает очередь и сбрасывает отметки чтения (с предупреждением).
+ */
+@Composable
+fun ConnectionContent(m: AppModel, onOpenSync: () -> Unit) {
+    val c = Hb.colors
+    val s = m.sync
+    val a = m.syncActions
+    ConnCard(
+        title = "Сервер", icon = Sym.Cloud, active = s.isServer, busy = s.busy,
+        what = "Из любой сети: Wi‑Fi или мобильный интернет. Claude читает данные через коннектор и на телефоне.",
+        rows = s.server?.let { listOf("Адрес" to it.url, "Имя" to (it.name ?: "—"), "Сертификат" to "проверяет система") }.orEmpty(),
+        paired = s.server != null, onSelect = { a.onMode(io.github.maximiliandelesion.healthbridge.sync.ConnMode.SERVER) }, onPair = onOpenSync,
+    )
+    ConnCard(
+        title = "ПК дома", icon = Sym.Computer, active = !s.isServer, busy = s.busy,
+        what = "Только в домашней сети Wi‑Fi, пока ПК включён. Запасной вариант.",
+        rows = s.paired?.let { listOf("Адрес" to "${it.host}:${it.port}", "Имя" to (it.name ?: "—"), "Отпечаток" to PcClient.groupFingerprint(it.fp).take(19) + "…") }.orEmpty(),
+        paired = s.paired != null, onSelect = { a.onMode(io.github.maximiliandelesion.healthbridge.sync.ConnMode.PC) }, onPair = onOpenSync,
+    )
+    SectionLabel("Сеть для сервера")
+    HbListCard {
+        HbRow(
+            "Через мобильный интернет",
+            if (s.cellularAllowed) "Отправлять в любой сети, в том числе через VPN и мобильный интернет"
+            else "Фоновая отправка ждёт Wi‑Fi без тарификации; кнопка «Синхронизировать» работает всегда",
+            leading = { HbBadge(Sym.SignalCellular, DataStyles.activity.color) },
+            trailing = { HbSwitch(s.cellularAllowed, a.onCellular, enabled = !s.busy) },
+        )
+    }
+    Note(
+        "Смена подключения очищает очередь пакетов на телефоне и сбрасывает отметки чтения: новое место получит данные за " +
+            "${s.days} дн. и сверку удалений, без дублей. Историю старше переносят копией базы ПК (healthbridge import-db). " +
+            "Сопряжение второго подключения при смене не стирается.",
+        color = c.sub,
+    )
+}
+
+@Composable
+private fun ConnCard(
+    title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, active: Boolean, busy: Boolean, what: String,
+    rows: List<Pair<String, String>>, paired: Boolean, onSelect: () -> Unit, onPair: () -> Unit,
+) {
+    val c = Hb.colors
+    HbCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            HbBadge(icon, if (active) c.acc else Grey)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = HbType.item, color = c.ink)
+                Text(what, style = HbType.small, color = c.sub)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (active) StatusPill("активно", StepStatus.OK)
+                    StatusPill(if (paired) "сопряжено" else "не сопряжено", if (paired) StepStatus.OK else StepStatus.WAITING)
+                }
+            }
+        }
+        if (rows.isNotEmpty()) KeyValueBox(rows)
+        when {
+            !active -> HbButton("Сделать активным", onSelect, Modifier.fillMaxWidth(), kind = BtnKind.TONAL, enabled = !busy, small = true)
+            !paired -> HbButton("Сопрячь", onPair, Modifier.fillMaxWidth(), icon = Sym.QrCodeScanner, enabled = !busy, small = true)
+        }
+    }
 }
 
 /** Подэкран «Источники данных» на телефоне. */

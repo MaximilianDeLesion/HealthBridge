@@ -106,6 +106,12 @@ class MainActivity : ComponentActivity() {
             onAppSettings = { openAppSettings() },
             onLocalNetwork = { withLocalNetwork { syncViewModel.refreshAuto() } },
             onReliable = { syncViewModel.setReliable(it); if (it) askNotifications(force = true) },
+            onServerUrl = syncViewModel::onServerUrl,
+            onPairServer = { syncViewModel.pairServer() },
+            onMode = { syncViewModel.selectMode(it) },
+            onCellular = { syncViewModel.setCellular(it) },
+            onConfirmSwitch = { syncViewModel.confirmSwitch(); debugViewModel.refresh() },
+            onCancelSwitch = { syncViewModel.cancelSwitch() },
         )
         syncViewModel.onRunFinished = { debugViewModel.refresh() }
         val debugActions = DebugActions(
@@ -175,7 +181,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 33) return
         if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         val store = io.github.maximiliandelesion.healthbridge.sync.SyncStore(this)
-        if (store.pc == null || !store.autoEnabled || !store.reliableEnabled) return
+        if (store.endpoint == null || !store.autoEnabled || !store.reliableEnabled) return
         if (!force && store.notificationsAsked) return
         store.notificationsAsked = true
         notificationsLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -203,8 +209,10 @@ class MainActivity : ComponentActivity() {
             .onFailure { toast("Не удалось открыть настройки приложения") }
     }
 
+    /** Android 17+: для ПК в домашней сети нужно разрешение «локальная сеть»; серверу в интернете — нет. */
     private fun withLocalNetwork(block: () -> Unit) {
-        if (Build.VERSION.SDK_INT < 37 || checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) {
+        val server = io.github.maximiliandelesion.healthbridge.sync.SyncStore(this).mode == io.github.maximiliandelesion.healthbridge.sync.ConnMode.SERVER
+        if (server || Build.VERSION.SDK_INT < 37 || checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) {
             block()
             return
         }

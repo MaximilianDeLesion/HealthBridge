@@ -122,6 +122,8 @@ class SyncEngine(
     /** Пробный прогон: первые записи пакета для просмотра по явному действию (D-4). Только в памяти. */
     private val preview: MutableList<String>? = null,
 ) {
+    /** Активное подключение — сервер на VPS (тексты остановок «сервер», а не «ПК»). */
+    private val server = store.mode == ConnMode.SERVER
     private val build = BuildTrace()
     private val send = SendTrace()
     private val confirm = ConfirmTrace()
@@ -150,9 +152,9 @@ class SyncEngine(
         pcReachable: Boolean = true,
     ): SyncReport {
         val startedAt = Instant.now()
-        val link = store.pc
-        if (link == null && !dryRun) return SyncReport(dryRun, startedAt, "—", emptyList(), "ПК не сопряжён")
-        val client = if (pcReachable) link?.let { PcClient(it.host, it.port, it.fp, it.token) } else null
+        val link = store.endpoint
+        if (link == null && !dryRun) return SyncReport(dryRun, startedAt, "—", emptyList(), if (server) "Сервер не сопряжён" else "ПК не сопряжён")
+        val client = if (pcReachable) link?.client() else null
         val from = startedAt.minus(Duration.ofDays(store.days.toLong()))
 
         // Какие типы отдаёт SDK.
@@ -253,9 +255,9 @@ class SyncEngine(
             } catch (e: PinMismatchException) {
                 TypeOutcome(key, title, false, error = "отпечаток сертификата ПК изменился — сопрягите заново")
             } catch (e: PcHttpException) {
-                TypeOutcome(key, title, false, error = "ПК ответил ${e.status} ${e.code}")
+                TypeOutcome(key, title, false, error = (if (server) "сервер" else "ПК") + " ответил ${e.status} ${e.code}")
             } catch (e: OutboxFullException) {
-                TypeOutcome(key, title, false, error = "очередь на телефоне переполнена — данные уйдут, когда ПК примет очередь")
+                TypeOutcome(key, title, false, error = "очередь на телефоне переполнена — данные уйдут, когда " + (if (server) "сервер" else "ПК") + " примет очередь")
             } catch (e: Exception) {
                 TypeOutcome(key, title, false, error = e.javaClass.simpleName)
             }
@@ -351,7 +353,7 @@ class SyncEngine(
         trace.send = send
         trace.confirm = confirm
         val report = SyncReport(dryRun, startedAt, sdkStatus, outcomes, pending = if (dryRun) 0 else outbox.size,
-            fromQueue = fromQueue, stopped = stopped, retryLater = stopped == STOP_NETWORK)
+            fromQueue = fromQueue, stopped = stopped, retryLater = stopped == STOP_NETWORK || stopped == STOP_NETWORK_SERVER)
         if (!dryRun) store.lastSummary = report.summaryText()
         return report
     }
@@ -388,9 +390,9 @@ class SyncEngine(
             } catch (ex: PcHttpException) {
                 noteSend(client, t0, ex.code)
                 when {
-                    ex.status == 401 -> return STOP_UNAUTHORIZED
-                    ex.status == 409 -> return STOP_PROTO
-                    ex.status >= 500 -> return STOP_NETWORK
+                    ex.status == 401 -> return stopUnauthorized(server)
+                    ex.status == 409 -> return if (server) STOP_PROTO_SERVER else STOP_PROTO
+                    PcClient.retryable(ex.status) -> return stopNetwork(server) // 5xx и 429: повтор позже
                     else -> {
                         Log.w(TAG, "batch ${b.batchId.take(8)} refused by PC: ${ex.status} ${ex.code}, dropped from outbox")
                         outbox.remove(e)
@@ -403,7 +405,7 @@ class SyncEngine(
                 }
             } catch (ex: java.io.IOException) {
                 noteSend(client, t0, ex.javaClass.simpleName)
-                return STOP_NETWORK
+                return stopNetwork(server)
             }
             noteSend(client, t0, null)
             send.sent++
@@ -499,6 +501,14 @@ class SyncEngine(
         const val STOP_NETWORK = "ПК не отвечает — пакеты ждут в очереди на телефоне и уйдут при следующей попытке."
         const val STOP_UNAUTHORIZED = "ПК не узнаёт телефон (отозван?) — сопрягите заново; пакеты ждут в очереди."
         const val STOP_PROTO = "Приёмник на ПК другой версии протокола — обновите его; пакеты ждут в очереди."
+        const val STOP_NETWORK_SERVER = "Сервер не отвечает — пакеты ждут в очереди на телефоне и уйдут при следующей попытке."
+        const val STOP_UNAUTHORIZED_SERVER = "Сервер не узнаёт телефон (отозван?) — сопрягите заново; пакеты ждут в очереди."
+        const val STOP_PROTO_SERVER = "Приёмник на сервере другой версии протокола — обновите его; пакеты ждут в очереди."
+
+        fun stopNetwork(server: Boolean) = if (server) STOP_NETWORK_SERVER else STOP_NETWORK
+        fun stopUnauthorized(server: Boolean) = if (server) STOP_UNAUTHORIZED_SERVER else STOP_UNAUTHORIZED
+        fun isUnauthorized(stopped: String?) = stopped == STOP_UNAUTHORIZED || stopped == STOP_UNAUTHORIZED_SERVER
+
         const val STOP_PIN = "Отпечаток сертификата ПК изменился — сопрягите заново; пакеты ждут в очереди."
         const val FEATURE_DELETED = "deleted"
         const val FEATURE_PRESENT = "present"

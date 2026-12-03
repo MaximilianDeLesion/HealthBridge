@@ -22,10 +22,18 @@ class PcHttpException(val status: Int, val code: String, message: String) : IOEx
 class PinMismatchException(val got: String) : IOException("certificate fingerprint mismatch")
 
 /**
- * Клиент приёмника на ПК (A-16). Доверие — только по SHA-256 отпечатку сертификата (certificate pinning);
+ * Клиент приёмника (A-16). ПК: доверие — только по SHA-256 отпечатку сертификата (certificate pinning);
  * [pinnedFp] = null допускается лишь для GET /v1/hello при ручном сопряжении, чтобы показать отпечаток для сверки.
+ * Сервер на VPS ([forServer], [baseUrl] задан): обычная проверка цепочки и имени системой Android, без закрепления —
+ * сертификат Let's Encrypt меняется каждые 60–90 дней (docs/PROTOCOL.md «Сервер на VPS»).
  */
-class PcClient(private val host: String, private val port: Int, private val pinnedFp: String?, private val token: String? = null) {
+class PcClient(
+    private val host: String,
+    private val port: Int,
+    private val pinnedFp: String?,
+    private val token: String? = null,
+    private val baseUrl: String? = null,
+) {
     /** Отпечаток, который предъявил сервер в последнем соединении. */
     @Volatile
     var seenFingerprint: String? = null
@@ -45,9 +53,10 @@ class PcClient(private val host: String, private val port: Int, private val pinn
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
-    private val ssl: SSLContext = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), SecureRandom()) }
+    private val ssl: SSLContext by lazy { SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), SecureRandom()) } }
 
     private fun url(path: String): URL {
+        if (baseUrl != null) return URL(baseUrl.trimEnd('/') + path)
         val h = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
         return URL("https://$h:$port$path")
     }
@@ -55,9 +64,12 @@ class PcClient(private val host: String, private val port: Int, private val pinn
     /** Один запрос. Тело больше 64 КБ сжимается gzip. Возвращает (HTTP-код, тело). */
     fun request(method: String, path: String, body: ByteArray? = null, auth: Boolean = true): Pair<Int, String> {
         val conn = url(path).openConnection() as HttpsURLConnection
-        conn.sslSocketFactory = ssl.socketFactory
-        // Имя хоста не проверяется: сертификат самоподписанный, доверие — по отпечатку (см. trustManager).
-        conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        if (baseUrl == null) {
+            conn.sslSocketFactory = ssl.socketFactory
+            // Имя хоста не проверяется: сертификат самоподписанный, доверие — по отпечатку (см. trustManager).
+            conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        }
+        conn.instanceFollowRedirects = false
         conn.connectTimeout = CONNECT_TIMEOUT_MS
         conn.readTimeout = READ_TIMEOUT_MS
         conn.requestMethod = method
@@ -134,7 +146,7 @@ class PcClient(private val host: String, private val port: Int, private val pinn
                 throw e
             } catch (e: PcHttpException) {
                 lastHttp = e.status
-                if (e.status < 500) throw e
+                if (!retryable(e.status)) throw e
                 last = e
             } catch (e: IOException) {
                 last = e
@@ -147,7 +159,26 @@ class PcClient(private val host: String, private val port: Int, private val pinn
         throw last ?: IOException("send failed")
     }
 
+    /**
+     * Проба удалённого MCP (шаг 10 для сервера): `GET /mcp` без токена. Живой MCP с OAuth отвечает 401
+     * (или 400/403/405/406); 404 — маршрута нет в прокси; 5xx — MCP-сервер за прокси не запущен. 0 — нет ответа.
+     */
+    fun probeMcp(): Int = try {
+        request("GET", "/mcp", auth = false).first
+    } catch (e: IOException) {
+        0
+    }
+
     companion object {
+        /** Клиент сервера на VPS: `https://<host>` и путь, сертификат проверяет система. */
+        fun forServer(baseUrl: String, token: String? = null) = PcClient("", 443, null, token, baseUrl)
+
+        /** Повторить отправку: 5xx и 429 `rate_limited` (сервер ограничил запросы — повтор позже). */
+        fun retryable(status: Int): Boolean = status >= 500 || status == 429
+
+        /** MCP на сервере отвечает и требует вход (см. [probeMcp]). */
+        fun mcpAlive(status: Int): Boolean = status in setOf(400, 401, 403, 405, 406)
+
         const val GZIP_THRESHOLD = 64 * 1024
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 120_000

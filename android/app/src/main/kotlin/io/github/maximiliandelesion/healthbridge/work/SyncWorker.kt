@@ -11,6 +11,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import io.github.maximiliandelesion.healthbridge.R
+import io.github.maximiliandelesion.healthbridge.sync.ConnMode
 import io.github.maximiliandelesion.healthbridge.sync.RetryPolicy
 import io.github.maximiliandelesion.healthbridge.sync.SyncReport
 import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
@@ -27,14 +28,15 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         val store = SyncStore(applicationContext)
         val log = BgLog.of(applicationContext)
+        val server = store.mode == ConnMode.SERVER
         val via = when {
-            SyncScheduler.TAG_WIFI in tags -> "работа Wi-Fi"
+            SyncScheduler.TAG_WIFI in tags -> if (server) "работа «сеть»" else "работа Wi-Fi"
             SyncScheduler.TAG_PERIODIC in tags -> "по расписанию"
-            SyncScheduler.TAG_FOLLOWUP in tags -> "повтор после Wi-Fi"
+            SyncScheduler.TAG_FOLLOWUP in tags -> if (server) "повтор после появления сети" else "повтор после Wi-Fi"
             else -> "фон"
         }
-        if (store.pc == null || !store.autoEnabled) {
-            log.add(via, "пропуск: автосинхронизация выключена или ПК не сопряжён")
+        if (store.endpoint == null || !store.autoEnabled) {
+            log.add(via, "пропуск: автосинхронизация выключена или " + if (server) "сервер не сопряжён" else "ПК не сопряжён")
             return Result.success()
         }
         SyncService.ensure(applicationContext, via) // надёжный режим: служба могла быть остановлена системой
@@ -42,7 +44,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val scheduled = SyncScheduler.TAG_PERIODIC in tags || SyncScheduler.TAG_FOLLOWUP in tags
         if (scheduled && !RetryPolicy.due(store.failCount, store.lastFailAt, Instant.now())) {
             val next = RetryPolicy.nextAt(store.failCount, store.lastFailAt)?.let { FMT.format(it.atZone(ZoneId.systemDefault())) }
-            log.add(via, "пропуск: ПК недоступен ${store.failCount} раз подряд, следующая попытка не раньше $next", step = 8)
+            log.add(via, "пропуск: " + (if (server) "сервер" else "ПК") + " недоступен ${store.failCount} раз подряд, следующая попытка не раньше $next", step = 8)
             return Result.success()
         }
         log.add(via, "запущена, попытка ${runAttemptCount + 1}; ${BgLog.network(applicationContext)}")
@@ -82,7 +84,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
         val n = NotificationCompat.Builder(applicationContext, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("HealthBridge: отправка на ПК")
+            .setContentTitle(if (SyncStore(applicationContext).mode == ConnMode.SERVER) "HealthBridge: отправка на сервер" else "HealthBridge: отправка на ПК")
             .setOngoing(true)
             .setSilent(true)
             .build()
@@ -110,7 +112,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         fun shortText(r: SyncReport): String = when {
             r.error != null -> r.error
             r.stopped != null -> r.stopped + if (r.pending > 0) " В очереди пакетов: ${r.pending}." else ""
-            r.receiverOutdated -> "приёмник на ПК устарел — перезапустите его"
+            r.receiverOutdated -> "приёмник устарел — обновите и перезапустите его"
             !r.ok -> "есть ошибки по части типов — подробности после «Синхронизировать сейчас»"
             else -> {
                 val n = r.outcomes.sumOf { it.records } + r.outcomes.sumOf { it.points }

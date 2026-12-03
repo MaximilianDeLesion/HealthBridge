@@ -18,6 +18,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import io.github.maximiliandelesion.healthbridge.sync.ConnMode
 import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
 import io.github.maximiliandelesion.healthbridge.sync.SyncStore
 import java.time.Duration
@@ -26,9 +27,11 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Автосинхронизация (ТЗ A-10), два независимых пути:
- * - слушатель сети с PendingIntent: событие «Wi-Fi подключён» приходит, даже когда приложение закрыто;
- * - периодическая работа раз в [PERIOD] с условием «сеть без тарификации». Если интервал истёк, пока телефон был
- *   вне Wi-Fi, система запускает её сразу при подключении к Wi-Fi — без всякого события (JobScheduler).
+ * - слушатель сети с PendingIntent: событие «сеть появилась» приходит, даже когда приложение закрыто;
+ * - периодическая работа раз в [PERIOD] с условием по сети. Если интервал истёк, пока подходящей сети не было,
+ *   система запускает её сразу при появлении сети — без всякого события (JobScheduler).
+ * Сеть по подключению ([NetRules]): ПК — Wi-Fi без тарификации; сервер — любая сеть с интернетом
+ * (без мобильной, если она выключена настройкой).
  */
 object SyncScheduler {
     private const val TAG = "HealthBridgeWork"
@@ -43,26 +46,26 @@ object SyncScheduler {
     /** Минимум WorkManager. Дома прогон без новых данных — hello и readChanges, секунды. */
     val PERIOD: Duration = Duration.ofMinutes(15)
 
-    private val constraints: Constraints
-        get() = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
+    private fun constraints(store: SyncStore): Constraints =
+        Constraints.Builder().setRequiredNetworkType(NetRules.networkType(store.mode, store.cellularAllowed)).build()
 
     /** Включить или выключить расписание и слушатель сети по настройкам (вызывать при старте, после сопряжения…). */
     fun ensure(context: Context, source: String = "приложение", startService: Boolean = true) {
         val app = context.applicationContext
         val store = SyncStore(app)
-        if (store.pc == null || !store.autoEnabled) {
+        if (store.endpoint == null || !store.autoEnabled) {
             cancel(app)
             return
         }
         if (startService) SyncService.ensure(app, source)
         val periodic = PeriodicWorkRequestBuilder<SyncWorker>(PERIOD.toMinutes(), TimeUnit.MINUTES)
-            .setConstraints(constraints)
+            .setConstraints(constraints(store))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
             .addTag(TAG_PERIODIC)
             .build()
-        // UPDATE: у тех, кто ставил 0.4.0 (раз в час), интервал меняется без сброса расписания.
+        // UPDATE: интервал и условие по сети (смена подключения, «через мобильный») меняются без сброса расписания.
         WorkManager.getInstance(app).enqueueUniquePeriodicWork(WORK_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic)
-        registerNetworkTrigger(app)
+        registerNetworkTrigger(app, store)
     }
 
     fun cancel(context: Context) {
@@ -89,28 +92,28 @@ object SyncScheduler {
     fun syncSoon(context: Context): String {
         val app = context.applicationContext
         val store = SyncStore(app)
-        if (store.pc == null || !store.autoEnabled) return "пропуск: автосинхронизация выключена"
+        if (store.endpoint == null || !store.autoEnabled) return "пропуск: автосинхронизация выключена"
         if (SyncService.running) return "пропуск: синхронизирует служба"
         val wm = WorkManager.getInstance(app)
         // Уже идёт — не прерывать; ждёт повтора с паузой — заменить: сеть только что появилась.
         val running = runCatching { wm.getWorkInfosForUniqueWork(WORK_WIFI).get() }.getOrDefault(emptyList())
             .any { it.state == WorkInfo.State.RUNNING }
-        if (running) return "пропуск: работа Wi-Fi уже идёт"
+        if (running) return "пропуск: работа по сети уже идёт"
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setConstraints(constraints)
+            .setConstraints(constraints(store))
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
             .addTag(TAG_WIFI)
             .build()
         wm.enqueueUniqueWork(WORK_WIFI, ExistingWorkPolicy.REPLACE, req)
-        Log.i(TAG, "sync scheduled on Wi-Fi")
-        return "поставлена работа Wi-Fi"
+        Log.i(TAG, "sync scheduled on network")
+        return "поставлена работа по сети"
     }
 
     /** Ещё одна синхронизация через [FOLLOWUP_DELAY] после возвращения домой (после успешной по Wi-Fi). */
     fun followUp(context: Context) {
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setConstraints(constraints)
+            .setConstraints(constraints(SyncStore(context.applicationContext)))
             .setInitialDelay(FOLLOWUP_DELAY.toMinutes(), TimeUnit.MINUTES)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
             .addTag(TAG_FOLLOWUP)
@@ -124,12 +127,8 @@ object SyncScheduler {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
     )
 
-    private fun registerNetworkTrigger(context: Context) {
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) // домашняя сеть может быть без интернета
-            .build()
+    private fun registerNetworkTrigger(context: Context, store: SyncStore) {
+        val request = NetRules.request(store.mode, store.cellularAllowed)
         try {
             // Повторная регистрация с тем же PendingIntent заменяет прежнюю.
             context.getSystemService(ConnectivityManager::class.java).registerNetworkCallback(request, pendingIntent(context))
@@ -139,7 +138,7 @@ object SyncScheduler {
     }
 }
 
-/** Wi-Fi подключён (слушатель сети): поставить синхронизацию в очередь WorkManager. */
+/** Сеть появилась (слушатель сети): поставить синхронизацию в очередь WorkManager. */
 class NetworkReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
@@ -148,7 +147,7 @@ class NetworkReceiver : BroadcastReceiver() {
         Thread {
             try {
                 val decision = runCatching { SyncScheduler.syncSoon(context) }.getOrElse { "ошибка ${it.javaClass.simpleName}" }
-                BgLog.of(context).add("событие Wi-Fi", decision)
+                BgLog.of(context).add(if (SyncStore(context).mode == ConnMode.SERVER) "событие «сеть»" else "событие Wi-Fi", decision)
             } finally {
                 pending.finish()
             }
@@ -171,4 +170,32 @@ class BootReceiver : BroadcastReceiver() {
         BgLog.of(context).add(what, "расписание и слушатель Wi-Fi заново")
         SyncScheduler.ensure(context, what)
     }
+}
+
+/**
+ * Какая сеть подходит для синхронизации (docs/PROTOCOL.md «Выбор подключения на телефоне»). ПК — домашний Wi-Fi без
+ * тарификации, интернет не обязателен. Сервер — любая сеть с интернетом; мобильная — только если разрешена настройкой.
+ * Запрос по умолчанию исключает VPN: при всегда включённом VPN событие приходит на появление сети под ним.
+ */
+object NetRules {
+    fun networkType(mode: ConnMode, cellularAllowed: Boolean): NetworkType = when {
+        mode == ConnMode.PC -> NetworkType.UNMETERED
+        cellularAllowed -> NetworkType.CONNECTED
+        else -> NetworkType.UNMETERED
+    }
+
+    fun request(mode: ConnMode, cellularAllowed: Boolean): NetworkRequest = when (mode) {
+        ConnMode.PC -> NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) // домашняя сеть может быть без интернета
+            .build()
+        ConnMode.SERVER -> NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .apply { if (!cellularAllowed) addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }
+            .build()
+    }
+
+    /** Название подходящей сети для текстов: «домашний Wi-Fi» или «сеть». */
+    fun waitText(mode: ConnMode): String = if (mode == ConnMode.SERVER) "Ждёт сеть" else "Ждёт домашний Wi-Fi"
 }

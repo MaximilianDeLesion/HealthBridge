@@ -19,6 +19,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.maximiliandelesion.healthbridge.MainActivity
 import io.github.maximiliandelesion.healthbridge.R
+import io.github.maximiliandelesion.healthbridge.sync.ConnMode
 import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
 import io.github.maximiliandelesion.healthbridge.sync.SyncStore
 import kotlinx.coroutines.CoroutineScope
@@ -33,8 +34,9 @@ import java.time.Instant
 
 /**
  * «Синхронизировать в фоне надёжно» (ТЗ A-10, A-11): служба переднего плана с уведомлением держит слушатель
- * Wi-Fi (NetworkCallback) в живом процессе. Подключился Wi-Fi — синхронизация сразу, без WorkManager и без
- * широковещательных событий, которые One UI может не доставить закрытому приложению. Тип службы — connectedDevice
+ * сети (NetworkCallback) в живом процессе. Появилась подходящая сеть ([NetRules]: для ПК — домашний Wi-Fi, для
+ * сервера — любая) — синхронизация сразу, без WorkManager и без широковещательных событий, которые One UI может
+ * не доставить закрытому приложению. Тип службы — connectedDevice
  * (связь с ПК по сети; ограничения по времени, как у dataSync, у него нет).
  */
 class SyncService : Service() {
@@ -42,13 +44,16 @@ class SyncService : Service() {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var wifiJob: Job? = null
     private val log by lazy { BgLog.of(this) }
+    /** Подключение и «через мобильный», под которые зарегистрирован слушатель; сменились — слушатель заново. */
+    private var mode: ConnMode = ConnMode.PC
+    private var cellular: Boolean = true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         try {
-            val n = notification("Ждёт домашний Wi-Fi")
+            val n = notification(NetRules.waitText(SyncStore(this).mode))
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             else startForeground(NOTIFICATION_ID, n)
         } catch (e: Exception) {
@@ -64,9 +69,15 @@ class SyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val store = SyncStore(this)
-        if (store.pc == null || !store.autoEnabled || !store.reliableEnabled) {
+        if (store.endpoint == null || !store.autoEnabled || !store.reliableEnabled) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (running && (store.mode != mode || store.cellularAllowed != cellular)) {
+            callback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
+            callback = null
+            update(NetRules.waitText(store.mode))
+            registerWifi()
         }
         return START_STICKY // система убила — перезапустит
     }
@@ -81,11 +92,10 @@ class SyncService : Service() {
     }
 
     private fun registerWifi() {
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
+        val store = SyncStore(this)
+        mode = store.mode
+        cellular = store.cellularAllowed
+        val request = NetRules.request(mode, cellular)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 SyncStore(this@SyncService).wifiEventAt = Instant.now()
@@ -95,31 +105,32 @@ class SyncService : Service() {
 
             override fun onLost(network: Network) {
                 wifiJob?.cancel()
-                update("Ждёт домашний Wi-Fi")
+                update(NetRules.waitText(mode))
             }
         }
         try {
             getSystemService(ConnectivityManager::class.java).registerNetworkCallback(request, cb)
             callback = cb
         } catch (e: RuntimeException) {
-            log.add(SRC, "слушатель Wi-Fi не зарегистрирован: ${e.javaClass.simpleName}", BgLog.Level.E, 1)
+            log.add(SRC, "слушатель сети не зарегистрирован: ${e.javaClass.simpleName}", BgLog.Level.E, 1)
         }
     }
 
-    /** Wi-Fi подключён: синхронизировать; ПК не нашёлся — ещё две попытки, пока Wi-Fi не пропал. */
+    /** Сеть появилась: синхронизировать; адресат не ответил — ещё две попытки, пока сеть не пропала. */
     private suspend fun onWifi() {
         val store = SyncStore(this)
-        // Слушатель срабатывает и при запуске службы, если Wi-Fi уже есть: сразу после удачной синхронизации — не надо.
+        val net = if (mode == ConnMode.SERVER) "сеть" else "Wi-Fi"
+        // Слушатель срабатывает и при запуске службы, если сеть уже есть: сразу после удачной синхронизации — не надо.
         val recent = store.lastOkAt?.let { Duration.between(it, Instant.now()) < Duration.ofMinutes(1) } == true
         if (recent && SyncRunner.outbox(this).size == 0) {
-            log.add(SRC, "Wi-Fi: пропуск — синхронизация была меньше минуты назад")
+            log.add(SRC, "$net: пропуск — синхронизация была меньше минуты назад")
             return
         }
-        log.add(SRC, "Wi-Fi подключён; ${BgLog.network(this)}")
+        log.add(SRC, (if (mode == ConnMode.SERVER) "сеть появилась" else "Wi-Fi подключён") + "; ${BgLog.network(this)}")
         delay(3_000) // адрес и маршрут после подключения
         for ((i, pause) in RETRY_PAUSES.withIndex()) {
             if (pause > 0) delay(pause)
-            val retry = syncOnce(if (i == 0) "Wi-Fi" else "Wi-Fi, повтор ${i}")
+            val retry = syncOnce(if (i == 0) net else "$net, повтор ${i}")
             if (!retry) return
         }
     }
@@ -129,7 +140,8 @@ class SyncService : Service() {
         val pm = getSystemService(PowerManager::class.java)
         val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HealthBridge:sync").apply { acquire(10 * 60_000L) }
         try {
-            update("Отправка на ПК…")
+            val server = mode == ConnMode.SERVER
+            update(if (server) "Отправка на сервер…" else "Отправка на ПК…")
             val report = SyncRunner.run(this, dryRun = false, background = true, source = "служба, $why")
             if (report == null) {
                 log.add(SRC, "$why: пропуск — уже идёт другая синхронизация")
@@ -138,7 +150,7 @@ class SyncService : Service() {
             val text = SyncWorker.shortText(report)
             log.add(SRC, "$why: $text", SyncWorker.levelOf(report))
             SyncStore(this).autoStatus = "${SyncWorker.now()} (служба, $why) — $text"
-            update(if (report.retryLater) "ПК не найден — повторю" else "Последняя отправка ${SyncWorker.now()}")
+            update(if (report.retryLater) (if (server) "Сервер не ответил — повторю" else "ПК не найден — повторю") else "Последняя отправка ${SyncWorker.now()}")
             if (!report.retryLater) SyncScheduler.followUp(this)
             return report.retryLater
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -159,14 +171,14 @@ class SyncService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Связь с ПК", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Пока уведомление есть, HealthBridge отправляет данные на ПК при подключении к домашнему Wi-Fi"
+                description = "Пока уведомление есть, HealthBridge отправляет данные, как только появляется подходящая сеть"
                 setShowBadge(false)
             })
         }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("HealthBridge: связь с ПК")
+            .setContentTitle(if (mode == ConnMode.SERVER) "HealthBridge: связь с сервером" else "HealthBridge: связь с ПК")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
@@ -189,12 +201,17 @@ class SyncService : Service() {
         fun ensure(context: Context, source: String) {
             val app = context.applicationContext
             val store = SyncStore(app)
-            val want = store.pc != null && store.autoEnabled && store.reliableEnabled
+            val want = store.endpoint != null && store.autoEnabled && store.reliableEnabled
             if (!want) {
                 if (running) app.stopService(Intent(app, SyncService::class.java))
                 return
             }
-            if (running) return
+            if (running) {
+                // Подключение или «через мобильный» могли смениться — onStartCommand перерегистрирует слушатель.
+                // Обычный startService: у работающей службы переднего плана нет фоновых ограничений.
+                runCatching { app.startService(Intent(app, SyncService::class.java)) }
+                return
+            }
             try {
                 ContextCompat.startForegroundService(app, Intent(app, SyncService::class.java))
             } catch (e: Exception) {

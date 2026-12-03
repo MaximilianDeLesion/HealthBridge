@@ -38,6 +38,13 @@ class SyncActions(
     val onAppSettings: () -> Unit,
     val onLocalNetwork: () -> Unit,
     val onReliable: (Boolean) -> Unit,
+    /** S10: адрес сервера для ручного сопряжения, сопрячь, выбрать подключение, мобильный интернет, диалог смены. */
+    val onServerUrl: (String) -> Unit = {},
+    val onPairServer: () -> Unit = {},
+    val onMode: (io.github.maximiliandelesion.healthbridge.sync.ConnMode) -> Unit = {},
+    val onCellular: (Boolean) -> Unit = {},
+    val onConfirmSwitch: () -> Unit = {},
+    val onCancelSwitch: () -> Unit = {},
 )
 
 class DebugActions(

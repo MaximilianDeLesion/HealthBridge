@@ -18,7 +18,9 @@ import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkScanResult
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkTypeEntry
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkTypeStatus
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SportEntry
+import io.github.maximiliandelesion.healthbridge.sync.ConnMode
 import io.github.maximiliandelesion.healthbridge.sync.PcLink
+import io.github.maximiliandelesion.healthbridge.sync.ServerLink
 import io.github.maximiliandelesion.healthbridge.ui.theme.HealthBridgeTheme
 import io.github.maximiliandelesion.healthbridge.work.BgLog
 import org.junit.Test
@@ -50,6 +52,9 @@ class ScreenshotTest(private val shot: Shot) {
         val paired: Boolean = true,
         val sources: Boolean = false,
         val debugTab: Int = 0,
+        /** S10b: подключение «Сервер» и подэкран «Подключение». */
+        val server: Boolean = false,
+        val connection: Boolean = false,
     ) {
         override fun toString() = name
     }
@@ -61,7 +66,10 @@ class ScreenshotTest(private val shot: Shot) {
         val dir = System.getProperty("hb.shots.dir") ?: "build/outputs/roborazzi"
         captureRoboImage("$dir/${shot.name}.png") {
             HealthBridgeTheme(dark = shot.dark) {
-                HealthBridgeApp(Demo.model(shot.paired), startTab = shot.tab, startSources = shot.sources, startDebugTab = shot.debugTab)
+                HealthBridgeApp(
+                    Demo.model(shot.paired, shot.server), startTab = shot.tab, startSources = shot.sources, startDebugTab = shot.debugTab,
+                    startConnection = shot.connection,
+                )
             }
         }
     }
@@ -78,6 +86,11 @@ class ScreenshotTest(private val shot: Shot) {
                 Shot("phone-05-debug-log", 390, 1250, false, Tab.DEBUG, debugTab = 1),
                 Shot("phone-06-settings", 390, 1300, false, Tab.SETTINGS),
                 Shot("phone-07-sources", 390, 2500, false, Tab.SETTINGS, sources = true),
+                Shot("phone-08-server-pairing", 390, 1500, false, Tab.SYNC, paired = false, server = true),
+                Shot("phone-09-server-sync", 390, 2150, false, Tab.SYNC, server = true),
+                Shot("phone-10-connection", 390, 1500, false, Tab.SETTINGS, server = true, connection = true),
+                Shot("phone-11-debug-server", 390, 1900, false, Tab.DEBUG, server = true),
+                Shot("phone-12-summary-server", 390, 1300, false, Tab.SUMMARY, server = true),
             )
             val fold = listOf(
                 Shot("fold-01-summary", 840, 900, false, Tab.SUMMARY),
@@ -88,6 +101,9 @@ class ScreenshotTest(private val shot: Shot) {
                 // Реальная высота раскрытого Fold: колонки прокручиваются каждая сама.
                 Shot("fold-06-debug-screen", 840, 760, false, Tab.DEBUG),
                 Shot("fold-07-settings-screen", 840, 760, false, Tab.SETTINGS),
+                Shot("fold-08-connection", 840, 1300, false, Tab.SETTINGS, server = true, connection = true),
+                Shot("fold-09-server-sync", 840, 1300, false, Tab.SYNC, server = true),
+                Shot("fold-10-server-pairing", 840, 1000, false, Tab.SYNC, paired = false, server = true),
             )
             return (phone + fold).flatMap { s ->
                 listOf(s.copy(name = "${s.name}-light"), s.copy(name = "${s.name}-dark", dark = true))
@@ -191,7 +207,26 @@ object Demo {
         ),
     )
 
-    fun model(paired: Boolean): AppModel {
+    private const val SRV = "https://hb.demo.example"
+
+    private val serverSteps = listOf(
+        ChainStep(1, "Сеть", StepStatus.OK, t, "мобильная сеть с тарификацией, включён VPN"),
+        ChainStep(2, "Разрешения", StepStatus.OK, t, "Samsung Health: 15 из 15 типов · уведомления: да · батарея: без ограничений"),
+        ChainStep(3, "Источники данных", StepStatus.OK, t, "Samsung Health Data SDK, Health Connect"),
+        ChainStep(4, "Чтение", StepStatus.OK, t, "прочитано записей 4, точек 1824 по 15 типам за 2,1 с"),
+        ChainStep(5, "Адрес сервера", StepStatus.OK, t, "$SRV — ответил за 0,4 с"),
+        ChainStep(6, "Связь и сопряжение", StepStatus.OK, t, "DEMO-VPS: приёмник 1.2.0, протокол 1, сертификат проверен системой, телефон узнан"),
+        ChainStep(7, "Сборка пакета", StepStatus.OK, t, "пакетов 3, 41 КБ"),
+        ChainStep(8, "Отправка", StepStatus.OK, t, "отправлено пакетов 3, ответ 200"),
+        ChainStep(9, "Подтверждение сервера", StepStatus.OK, t, "принято 1828, повторов 0"),
+        ChainStep(
+            10, "MCP на сервере", StepStatus.WARN, t, "MCP: отвечает, требует вход (401); вызов Claude не было",
+            "Claude ещё ни разу не обращался к данным.", "Добавьте в Claude свой коннектор $SRV/mcp (Настройки → Коннекторы) и войдите паролем владельца.",
+        ),
+    )
+
+    fun model(paired: Boolean, server: Boolean = false): AppModel {
+        if (server) return serverModel(paired)
         val sync = if (paired) SyncUiState(
             sdkIncluded = true,
             paired = PcLink("192.168.1.20", 8765, FP, "DEMO-PC", "demo"),
@@ -206,6 +241,27 @@ object Demo {
             steps = if (paired) steps else steps.take(4) + steps.drop(4).map { it.copy(status = StepStatus.WAITING, atMs = null, detail = "ещё не выполнялся") },
             banner = if (paired) Banner(StepStatus.WARN, "Работает, но есть замечание — шаг 2. Разрешения: уведомления выключены", "Последняя синхронизация 15.01 14:32")
             else Banner(StepStatus.WAITING, "Цепочка ещё не проверялась", "Нажмите «Проверить ПК» или «Пробный прогон»."),
+            log = log, logTotal = 396, lastSync = if (paired) lastSync else null,
+        )
+        return AppModel(catalog, noCatalog, sdk, noSdk, sync, noSync, debug, noDebug)
+    }
+
+    /** Подключение «Сервер»; ПК тоже сопряжён (запасной вариант) — видно на подэкране «Подключение». */
+    private fun serverModel(paired: Boolean): AppModel {
+        val pc = PcLink("192.168.1.20", 8765, FP, "DEMO-PC", "demo")
+        val sync = if (paired) SyncUiState(
+            sdkIncluded = true, mode = ConnMode.SERVER, paired = pc,
+            server = ServerLink(SRV, "DEMO-VPS", "demo"), days = "30",
+            autoStatus = "15.01 14:32 (служба, сеть) — отправлено записей и точек: 1828", wifiEventAt = "15.01 13:58", nextCheckAt = "15.01 14:47",
+            serviceRunning = true, summary = "Синхронизация, 2030-01-15 14:32",
+        ) else SyncUiState(
+            sdkIncluded = true, mode = ConnMode.SERVER, paired = pc, serverUrl = SRV, key = "K7QD2MXA",
+        )
+        val debug = DebugUiState(
+            steps = if (paired) serverSteps else serverSteps.take(4) + serverSteps.drop(4).map { it.copy(status = StepStatus.WAITING, atMs = null, detail = "ещё не выполнялся", problem = null, hint = null) },
+            banner = if (paired) Banner(StepStatus.WARN, "Работает, но есть замечание — шаг 10. MCP на сервере: Claude ещё ни разу не обращался к данным.",
+                "Добавьте в Claude свой коннектор $SRV/mcp.")
+            else Banner(StepStatus.WAITING, "Цепочка ещё не проверялась", "Нажмите «Проверить сервер» или «Пробный прогон»."),
             log = log, logTotal = 396, lastSync = if (paired) lastSync else null,
         )
         return AppModel(catalog, noCatalog, sdk, noSdk, sync, noSync, debug, noDebug)
