@@ -1,13 +1,13 @@
 # Прогресс HealthBridge
-Обновлено: 03.12.2026, S10a (ПК-часть сервера) сделан, проверен на ПК (обновил: Claude)
+Обновлено: 03.12.2026, S10a и S10b сделаны, проверены на ПК; дальше S10c (обновил: Claude)
 
 ## Сейчас
-S10a сделан 03.12.2026 (pc/, deploy/, docs/SERVER.md; протокол уточнён — 172809c): режим `server` (HTTP на 127.0.0.1
-за Caddy, XFF от loopback, 429, `mode` в hello, QR `u=`/`m=server`), `mcp-http` (Streamable HTTP, OAuth 2.1: PKCE, DCR,
-пароль владельца на `/login`, белый список redirect; `set-owner-password`, `mcp-tokens --revoke-all`, журнал `step=mcp`),
-`import-db`, systemd + Caddyfile + install.sh + ежесуточная копия. Проверено на ПК: `uv run pytest -q` — 135 (19 новых:
-полный OAuth-поток за тестовым прокси до `sync_status`, refresh, отзыв; 429; import-db); ручной запуск receiver/mcp-http
-в режиме server во временной `HEALTHBRIDGE_HOME`; `deploy/backup.sh` в Git Bash. На реальном VPS не запускалось (S10c).
+S10a сделан 03.12.2026 (pc/, deploy/, docs/SERVER.md; протокол уточнён — 172809c): режим `server` за Caddy, 429, `mode`
+в hello, QR `m=server`, `mcp-http` с OAuth 2.1 и паролем владельца, `import-db`, systemd/Caddyfile/install.sh/копии.
+S10b сделан 03.12.2026 (android/, README): Настройки → «Подключение» (Сервер / ПК дома, два сопряжения в Keystore,
+«через мобильный интернет»), QR `m=server` и ручной ввод `https://` + ключ, сертификат проверяет система, фон в любой сети,
+429 как 5xx, смена подключения с предупреждением, отладка «Сеть» / «Адрес сервера» / «MCP на сервере» (`GET /mcp` ждёт 401).
+На реальном VPS и на телефоне не проверялось — S10c, затем пользователь.
 
 ## Сделано
 - [x] 02.12  S0–S2: каталог HC + APK в CI; приёмник, SQLite, MCP (8 инструментов) в Claude Desktop (проверено пользователем).
@@ -19,13 +19,15 @@ S10a сделан 03.12.2026 (pc/, deploy/, docs/SERVER.md; протокол у�
 - [x] 03.12  S6: импорт архива на ПК (`import-export`), stress, HRV, дыхание, пульс покоя, приоритет SDK (проверено пользователем).
 - [x] 03.12  S7: README, CHECKS, ACCEPTANCE, RELEASE, release.yml, ключ подписи; приёмка пользователем; v1.0.0 выпущен.
 - [x] 03.12  S10a: серверный режим ПК-части, удалённый MCP с OAuth, import-db, deploy/ (проверено на ПК: pytest 135).
+- [x] 03.12  S10b: подключение «Сервер» (на ПК: `gradlew testDebugUnitTest` — 124, с SDK и `-PnoSamsungSdk`; `assembleDebug`).
 - [x] 03.12  S9: проверено пользователем на телефоне. На ПК: `gradlew testDebugUnitTest` — 86 тестов (58 прежних + 28 снимков), с SDK и `-PnoSamsungSdk`;
   `assembleDebug` и `lintVitalAnalyzeRelease` без SDK — успешно; APK с SDK: `aapt2 dump badging` — versionName 1.1.0, versionCode 11.
 
 ## Дальше (по порядку)
 1. S10 — сервер на VPS и удалённый MCP (решение пользователя 03.12.2026; PLAN.md, PROTOCOL.md «Сервер на VPS»):
-   S10a (pc/) — сделан; S10b (android/) — отдельная сессия; затем S10c по SSH на VPS по docs/SERVER.md
-   (SSH-подключение в Claude Desktop добавляет пользователь).
+   S10a (pc/) и S10b (android/) сделаны; дальше S10c по SSH на VPS по docs/SERVER.md (SSH-подключение в Claude
+   Desktop добавляет пользователь), затем пользователь проверяет на телефоне APK с SDK: сопряжение по QR сервера,
+   мобильный интернет, смена «Сервер» ↔ «ПК дома».
 2. S8 (заряд часов) — PLAN.md.
 3. Разобрать отрезки заплыва (`rest_s`, `interval`). Удалить `pc\.venv` на Диске.
 
@@ -52,9 +54,6 @@ S10a сделан 03.12.2026 (pc/, deploy/, docs/SERVER.md; протокол у�
 - MSIX: запись Claude-процессов в %APPDATA%/%LOCALAPPDATA% уходит в папку пакета (Python из Store тоже); данные — в %USERPROFILE%\HealthBridge.
 
 ## Журнал
-- 02.12–03.12  S0–S6: каркас, протокол, каталог, приёмник, MCP, SDK, удаления, автоматика, отладка, импорт архива (проверено пользователем).
-- 03.12  S7: README, release.yml, версия 1.0.0; приёмка пользователем; тег v1.0.0 и Release опубликованы.
+- 02.12–03.12  S0–S7 (v1.0.0): каркас, протокол, каталог, приёмник, MCP, SDK, удаления, автоматика, отладка, импорт архива (проверено пользователем).
 - 03.12  S9: макеты согласованы; новый интерфейс 1.1.0, снимки на JVM; одна правка Fold (колонки); проверено пользователем на телефоне.
-- 03.12  Разбор способов синхронизации; выбран сервер на VPS (S10); протокол и план S10 записаны.
-- 03.12  Релиз v1.1.0: тег и GitHub Release опубликованы.
-- 03.12  S10a: протокол уточнён (/login, HTTP за прокси, 429), код pc/ и deploy/, docs/SERVER.md.
+- 03.12  Релиз v1.1.0. Выбран сервер на VPS (S10): протокол и план; S10a (pc/, deploy/) и S10b (android/) сделаны на ПК.
