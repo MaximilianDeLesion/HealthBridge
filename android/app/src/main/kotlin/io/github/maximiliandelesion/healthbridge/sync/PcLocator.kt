@@ -16,7 +16,8 @@ sealed class Located {
     /** ПК ответил с правильным отпечатком. [moved] — адрес найден заново по mDNS и сохранён. */
     data class Found(val link: PcLink, val hello: HelloResponse, val moved: Boolean) : Located()
 
-    data class NotFound(val reason: String) : Located()
+    /** [mdnsSeen] — сколько подходящих служб нашёл mDNS; [pinMismatch] — ответил сервер с чужим отпечатком. */
+    data class NotFound(val reason: String, val mdnsSeen: Int = 0, val pinMismatch: Boolean = false) : Located()
 }
 
 /**
@@ -28,10 +29,13 @@ class PcLocator(
     private val finder: ServiceFinder?,
     private val hello: (host: String, port: Int, link: PcLink) -> HelloResponse = { h, p, l -> PcClient(h, p, l.fp, l.token).hello() },
 ) {
+    private var pinMismatch = false
+
     suspend fun locate(link: PcLink): Located {
+        pinMismatch = false
         val direct = tryHello(link.host, link.port, link)
         if (direct != null) return Located.Found(link, direct, moved = false)
-        if (finder == null) return Located.NotFound(NOT_FOUND)
+        if (finder == null) return notFound(NOT_FOUND, 0)
         val found = try {
             finder.find(MDNS_TIMEOUT_MS) { matches(it.txt, link.fp) }
         } catch (e: CancellationException) {
@@ -46,12 +50,16 @@ class PcLocator(
             Log.i(TAG, "PC found by mDNS at a new address")
             return Located.Found(link.copy(host = s.host, port = s.port), h, moved = true)
         }
-        return Located.NotFound(if (found.isEmpty()) NOT_FOUND else NOT_ANSWERING)
+        return notFound(if (found.isEmpty()) NOT_FOUND else NOT_ANSWERING, found.size)
     }
+
+    private fun notFound(reason: String, seen: Int) =
+        Located.NotFound(if (pinMismatch) PIN_MISMATCH else reason, seen, pinMismatch)
 
     private fun tryHello(host: String, port: Int, link: PcLink): HelloResponse? = try {
         hello(host, port, link)
     } catch (e: IOException) { // нет соединения, тайм-аут, чужой отпечаток (PinMismatchException), ошибка HTTP
+        if (e is PinMismatchException) pinMismatch = true
         Log.i(TAG, "hello failed: ${e.javaClass.simpleName}")
         null
     }
@@ -61,6 +69,7 @@ class PcLocator(
         const val MDNS_TIMEOUT_MS = 10_000L
         const val FP_PREFIX_LEN = 16
         const val NOT_FOUND = "ПК не найден ни по последнему адресу, ни по mDNS: он выключен, приёмник не запущен или телефон в другой сети."
+        const val PIN_MISMATCH = "По адресу ПК отвечает сервер с другим сертификатом: приёмник переустановлен или это чужой компьютер. Сопрягите заново по QR-коду."
         const val NOT_ANSWERING = "ПК найден по mDNS, но не отвечает: проверьте брандмауэр Windows (частная сеть, порт 8765)."
 
         /** TXT подходит: протокол 1 и `fp` — начало запомненного отпечатка. */

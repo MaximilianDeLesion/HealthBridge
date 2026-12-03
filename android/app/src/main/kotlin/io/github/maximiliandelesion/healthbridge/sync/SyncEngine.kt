@@ -2,6 +2,15 @@ package io.github.maximiliandelesion.healthbridge.sync
 
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
+import io.github.maximiliandelesion.healthbridge.diag.BuildTrace
+import io.github.maximiliandelesion.healthbridge.diag.ConfirmTrace
+import io.github.maximiliandelesion.healthbridge.diag.ErrorItem
+import io.github.maximiliandelesion.healthbridge.diag.IntArray3
+import io.github.maximiliandelesion.healthbridge.diag.ReadTrace
+import io.github.maximiliandelesion.healthbridge.diag.SendTrace
+import io.github.maximiliandelesion.healthbridge.diag.SyncTrace
+import io.github.maximiliandelesion.healthbridge.diag.TypeRead
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
 import java.time.Duration
 import java.time.Instant
@@ -108,7 +117,15 @@ class SyncEngine(
     private val sdk: SamsungSdkSource,
     private val hcClient: HealthConnectClient?,
     private val outbox: Outbox,
+    /** Шаги 4, 7–9 экрана отладки заполняются сюда (только счётчики и коды). */
+    private val trace: SyncTrace = SyncTrace("sync", System.currentTimeMillis()),
+    /** Пробный прогон: первые записи пакета для просмотра по явному действию (D-4). Только в памяти. */
+    private val preview: MutableList<String>? = null,
 ) {
+    private val build = BuildTrace()
+    private val send = SendTrace()
+    private val confirm = ConfirmTrace()
+
     /** Итоги отправки пакетов одного типа (из очереди). */
     private class Sums {
         var accepted = 0
@@ -125,11 +142,17 @@ class SyncEngine(
      * [forceReconcile] — сверить удаления по всем типам-записям сейчас (кнопка); иначе сверка типа раз в
      * [RECONCILE_EVERY]. Сверка = полное чтение окна [days] дней и список id (`present`).
      */
-    suspend fun run(dryRun: Boolean, forceReconcile: Boolean = false, onProgress: (SyncProgress) -> Unit): SyncReport {
+    suspend fun run(
+        dryRun: Boolean,
+        forceReconcile: Boolean = false,
+        onProgress: (SyncProgress) -> Unit,
+        /** false — ПК не найден (только для пробного прогона): данные читаются и собираются без проверки на ПК. */
+        pcReachable: Boolean = true,
+    ): SyncReport {
         val startedAt = Instant.now()
         val link = store.pc
         if (link == null && !dryRun) return SyncReport(dryRun, startedAt, "—", emptyList(), "ПК не сопряжён")
-        val client = link?.let { PcClient(it.host, it.port, it.fp, it.token) }
+        val client = if (pcReachable) link?.let { PcClient(it.host, it.port, it.fp, it.token) } else null
         val from = startedAt.minus(Duration.ofDays(store.days.toLong()))
 
         // Какие типы отдаёт SDK.
@@ -167,7 +190,7 @@ class SyncEngine(
         }
 
         // Что умеет приёмник: без "deleted"/"present" удаления и сверку не отправляем (старый приёмник их молча теряет).
-        val features: Set<String>? = if (dryRun || client == null) null else try {
+        val features: Set<String>? = if (client == null) null else try {
             client.hello().features.toSet()
         } catch (e: CancellationException) {
             throw e
@@ -183,7 +206,11 @@ class SyncEngine(
             val before = outbox.size
             stopped = drain(client, sums)
             fromQueue = before - outbox.size
+            send.fromQueue = fromQueue
         }
+        val dryClient = if (dryRun && features != null && FEATURE_DRY_RUN in features) client else null
+        if (dryRun && client != null && features != null && FEATURE_DRY_RUN !in features) send.dryUnsupported = true
+        val readT0 = System.currentTimeMillis()
 
         suspend fun step(key: String, title: String, block: suspend (Collected) -> TypeOutcome): TypeOutcome? {
             // ПК недоступен — новые данные не читаем: они и так лежат в источнике.
@@ -203,8 +230,22 @@ class SyncEngine(
                     outdated = true
                 }
                 if (!dryRun && !c.isEmpty) {
-                    if (outbox.bytes > Outbox.MAX_BYTES) throw OutboxFullException()
-                    outbox.enqueue(key, batches(c, store.deviceId))
+                    if (outbox.bytes > Outbox.MAX_BYTES) {
+                        build.queueFull = true
+                        throw OutboxFullException()
+                    }
+                    val sizes = outbox.enqueue(key, batches(c, store.deviceId))
+                    noteBuild(c, sizes)
+                } else if (dryRun && !c.isEmpty) {
+                    val bs = batches(c, store.deviceId)
+                    noteBuild(c, bs.map { b ->
+                        val json = ProtocolJson.encodeToString(b).toByteArray()
+                        json.size.toLong() to PcClient.gzip(json).size.toLong()
+                    })
+                    if (preview != null && preview.size < PREVIEW_RECORDS) {
+                        c.records.take(PREVIEW_RECORDS - preview.size).forEach { preview += PreviewJson.encodeToString(it) }
+                    }
+                    if (dryClient != null) dryCheck(dryClient, bs)
                 }
                 read
             } catch (e: CancellationException) {
@@ -297,6 +338,18 @@ class SyncEngine(
             }
         }
         onProgress(SyncProgress(total, total, null))
+        trace.read = ReadTrace(
+            outcomes.map { TypeRead(it.key, it.title, it.records, it.points, it.error, it.full) },
+            System.currentTimeMillis() - readT0, sdkStatus, stoppedBeforeRead = outcomes.isEmpty() && stopped != null,
+        )
+        build.queueBatches = outbox.size
+        build.queueBytes = outbox.bytes
+        trace.build = build
+        send.left = if (dryRun) 0 else outbox.size
+        send.stopped = stopped
+        send.attempts = store.sendAttempts
+        trace.send = send
+        trace.confirm = confirm
         val report = SyncReport(dryRun, startedAt, sdkStatus, outcomes, pending = if (dryRun) 0 else outbox.size,
             fromQueue = fromQueue, stopped = stopped, retryLater = stopped == STOP_NETWORK)
         if (!dryRun) store.lastSummary = report.summaryText()
@@ -318,14 +371,22 @@ class SyncEngine(
             } catch (ex: Exception) {
                 Log.w(TAG, "outbox file unreadable, dropped: ${e.file.name} ${ex.javaClass.simpleName}")
                 outbox.remove(e)
+                // Данные пакета не потеряны: тип перечитается целиком (docs/PROTOCOL.md «Очередь и повторы»).
+                store.clearLastSync(e.key)
                 s.dropped++
+                s.dropError = "файл очереди повреждён — тип будет прочитан заново"
+                send.dropped++
+                send.droppedReason = s.dropError
                 continue
             }
+            val t0 = System.currentTimeMillis()
             val r = try {
-                client.send(b)
+                client.send(b, store.sendAttempts)
             } catch (ex: PinMismatchException) {
+                noteSend(client, t0, "pin_mismatch")
                 return STOP_PIN
             } catch (ex: PcHttpException) {
+                noteSend(client, t0, ex.code)
                 when {
                     ex.status == 401 -> return STOP_UNAUTHORIZED
                     ex.status == 409 -> return STOP_PROTO
@@ -335,12 +396,18 @@ class SyncEngine(
                         outbox.remove(e)
                         s.dropped++
                         s.dropError = "${ex.status} ${ex.code}"
+                        send.dropped++
+                        send.droppedReason = s.dropError
                         continue
                     }
                 }
             } catch (ex: java.io.IOException) {
+                noteSend(client, t0, ex.javaClass.simpleName)
                 return STOP_NETWORK
             }
+            noteSend(client, t0, null)
+            send.sent++
+            noteConfirm(r)
             outbox.remove(e)
             s.accepted += r.accepted
             s.duplicates += r.duplicates
@@ -358,8 +425,74 @@ class SyncEngine(
         return null
     }
 
+    private fun noteBuild(c: Collected, sizes: List<Pair<Long, Long>>) {
+        build.batches += sizes.size
+        build.records += c.records.size
+        build.points += c.pointCount
+        build.rawBytes += sizes.sumOf { it.first }
+        build.gzBytes += sizes.sumOf { it.second }
+    }
+
+    private fun noteSend(client: PcClient, t0: Long, code: String?) {
+        send.lastHttp = client.lastHttp
+        send.lastCode = code
+        send.maxAttempt = maxOf(send.maxAttempt, client.lastAttempts)
+        send.ms += System.currentTimeMillis() - t0
+    }
+
+    private fun noteConfirm(r: BatchResult) {
+        confirm.accepted += r.accepted
+        confirm.duplicates += r.duplicates
+        confirm.rejected += r.rejected
+        confirm.deleted += r.deleted ?: 0
+        for ((t, n) in r.byType) {
+            val a = confirm.byType.getOrPut(t) { IntArray3() }
+            a.accepted += n.accepted
+            a.duplicates += n.duplicates
+            a.rejected += n.rejected
+        }
+        for (er in r.errors) {
+            if (confirm.errors.size >= MAX_TRACE_ERRORS) break
+            confirm.errors += ErrorItem(er.key, er.code, er.message?.take(200))
+        }
+    }
+
+    /** Пробный прогон: пакеты на проверку в POST /v1/dry-run (ПК ничего не сохраняет), не больше [DRY_RUN_MAX_BATCHES]. */
+    private fun dryCheck(client: PcClient, bs: List<OutBatch>) {
+        for (b in bs) {
+            if (send.dryChecked >= DRY_RUN_MAX_BATCHES || send.stopped != null) {
+                send.dryUnchecked++
+                continue
+            }
+            val t0 = System.currentTimeMillis()
+            try {
+                val r = client.dryRun(b)
+                send.lastHttp = 200
+                send.lastCode = null
+                send.maxAttempt = maxOf(send.maxAttempt, 1)
+                send.dryChecked++
+                noteConfirm(r)
+            } catch (e: PcHttpException) {
+                send.lastHttp = e.status
+                send.lastCode = e.code
+                send.dryUnchecked++
+            } catch (e: java.io.IOException) {
+                send.lastHttp = 0
+                send.lastCode = e.javaClass.simpleName
+                send.dryUnchecked++
+            } finally {
+                send.ms += System.currentTimeMillis() - t0
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "HealthBridgeSync"
+        const val FEATURE_DRY_RUN = "dry_run"
+        const val DRY_RUN_MAX_BATCHES = 20
+        const val PREVIEW_RECORDS = 5
+        private const val MAX_TRACE_ERRORS = 20
+        private val PreviewJson = kotlinx.serialization.json.Json { prettyPrint = true; encodeDefaults = false }
         const val MAX_RECORDS = 500
         const val MAX_POINTS = 20_000
         private val CHANGES_OVERLAP: Duration = Duration.ofMinutes(10)

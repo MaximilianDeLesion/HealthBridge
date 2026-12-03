@@ -95,13 +95,13 @@ class S4Test {
         val services = listOf(FoundService("192.168.1.42", 8765, mapOf("proto" to "1", "fp" to fp.take(16))))
         val locator = PcLocator({ _, accept -> services.filter(accept) }) { _, _, _ -> throw PinMismatchException("ff") }
         val r = locator.locate(link)
-        assertEquals(Located.NotFound(PcLocator.NOT_ANSWERING), r)
+        assertEquals(Located.NotFound(PcLocator.PIN_MISMATCH, mdnsSeen = 1, pinMismatch = true), r)
     }
 
     @Test
     fun nothingFound() = runBlocking {
         val locator = PcLocator({ _, _ -> emptyList() }) { _, _, _ -> throw IOException() }
-        assertEquals(Located.NotFound(PcLocator.NOT_FOUND), locator.locate(link))
+        assertEquals(Located.NotFound(PcLocator.NOT_FOUND, mdnsSeen = 0), locator.locate(link))
         val broken = PcLocator({ _, _ -> throw IllegalStateException("nsd") }) { _, _, _ -> throw IOException() }
         assertEquals(Located.NotFound(PcLocator.NOT_FOUND), broken.locate(link))
     }

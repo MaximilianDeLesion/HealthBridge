@@ -12,7 +12,7 @@ class BgLogTest {
         val dir = Files.createTempDirectory("bglog").toFile()
         val log = BgLog(dir.resolve("bglog.txt"))
         val t = Instant.parse("2026-12-03T10:00:00Z")
-        repeat(BgLog.MAX + 5) { log.add("по расписанию", "попытка $it", t.plusSeconds(it.toLong())) }
+        repeat(BgLog.MAX + 5) { log.add("по расписанию", "попытка $it", now = t.plusSeconds(it.toLong())) }
         val lines = BgLog(dir.resolve("bglog.txt")).read()
         assertEquals(BgLog.MAX, lines.size)
         assertTrue(lines.first().endsWith("по расписанию · попытка 5"))

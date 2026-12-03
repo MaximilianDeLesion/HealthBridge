@@ -24,6 +24,9 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.github.maximiliandelesion.healthbridge.ui.CatalogActions
 import io.github.maximiliandelesion.healthbridge.ui.CatalogScreen
 import io.github.maximiliandelesion.healthbridge.ui.CatalogViewModel
+import io.github.maximiliandelesion.healthbridge.diag.StepAction
+import io.github.maximiliandelesion.healthbridge.ui.DebugActions
+import io.github.maximiliandelesion.healthbridge.ui.DebugViewModel
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkHints
 import io.github.maximiliandelesion.healthbridge.sdkprobe.SdkReportFormatter
 import io.github.maximiliandelesion.healthbridge.ui.HealthBridgeTheme
@@ -37,6 +40,16 @@ class MainActivity : ComponentActivity() {
     private val viewModel: CatalogViewModel by viewModels()
     private val sdkViewModel: SdkProbeViewModel by viewModels()
     private val syncViewModel: SyncViewModel by viewModels()
+    private val debugViewModel: DebugViewModel by viewModels()
+
+    // D-2: журнал в файл одним действием (система спрашивает только, куда сохранить).
+    private val saveLogLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val text = debugViewModel.logText()
+        runCatching { contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } }
+            .onSuccess { toast("Журнал сохранён") }
+            .onFailure { toast("Не удалось сохранить: ${it.javaClass.simpleName}") }
+    }
     private var afterLocalNetwork: (() -> Unit)? = null
 
     // Android 17+: доступ к локальной сети — отдельное разрешение (иначе соединение с ПК не проходит).
@@ -82,8 +95,7 @@ class MainActivity : ComponentActivity() {
             onDays = syncViewModel::onDays,
             onCheck = { withLocalNetwork { syncViewModel.check() } },
             onPair = { withLocalNetwork { syncViewModel.pair() } },
-            onSync = { withLocalNetwork { syncViewModel.sync(dryRun = false) } },
-            onDryRun = { syncViewModel.sync(dryRun = true) },
+            onSendAttempts = syncViewModel::onSendAttempts,
             onReconcile = { withLocalNetwork { syncViewModel.sync(dryRun = false, forceReconcile = true) } },
             onForget = { syncViewModel.forget() },
             onReset = { syncViewModel.resetState() },
@@ -93,15 +105,52 @@ class MainActivity : ComponentActivity() {
             onAppSettings = { openAppSettings() },
             onLocalNetwork = { withLocalNetwork { syncViewModel.refreshAuto() } },
             onReliable = { syncViewModel.setReliable(it); if (it) askNotifications(force = true) },
-            onCopyBgLog = { copyBgLog() },
-            onClearBgLog = { syncViewModel.clearBgLog() },
+        )
+        syncViewModel.onRunFinished = { debugViewModel.refresh() }
+        val debugActions = DebugActions(
+            onCheck = { withLocalNetwork { debugViewModel.check() } },
+            onSync = { withLocalNetwork { syncViewModel.sync(dryRun = false) } },
+            onDryRun = { withLocalNetwork { syncViewModel.sync(dryRun = true) } },
+            onCopyReport = { copyText("HealthBridge: отчёт отладки", debugViewModel.reportText(), "Отчёт отладки скопирован") },
+            onStepAction = ::onStepAction,
+            onToggle = debugViewModel::toggle,
+            onLogStep = debugViewModel::setLogStep,
+            onProblemsOnly = debugViewModel::setProblemsOnly,
+            onCopyLog = { copyText("HealthBridge: журнал", debugViewModel.logText(), "Журнал скопирован") },
+            onSaveLog = { saveLogLauncher.launch("healthbridge-log-${java.time.LocalDate.now()}.txt") },
+            onClearLog = debugViewModel::clearLog,
+            onTogglePreview = debugViewModel::togglePreview,
         )
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             val sdkState by sdkViewModel.state.collectAsStateWithLifecycle()
             val syncState by syncViewModel.state.collectAsStateWithLifecycle()
-            HealthBridgeTheme { CatalogScreen(state, actions, sdkState, sdkActions, syncState, syncActions) }
+            val debugState by debugViewModel.state.collectAsStateWithLifecycle()
+            HealthBridgeTheme { CatalogScreen(state, actions, sdkState, sdkActions, syncState, syncActions, debugState, debugActions) }
         }
+    }
+
+    /** Кнопка у шага цепочки: исправить причину или повторить с этого шага (D-3). */
+    private fun onStepAction(a: StepAction) {
+        when (a) {
+            StepAction.WIFI_SETTINGS -> runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                .onFailure { toast("Не удалось открыть настройки Wi-Fi") }
+            StepAction.SDK_PERMISSIONS -> sdkViewModel.requestPermissions(this)
+            StepAction.HC_PERMISSIONS -> requestPermissions()
+            StepAction.INSTALL_HC -> openHealthConnectStore()
+            StepAction.LOCAL_NETWORK -> withLocalNetwork { debugViewModel.refresh() }
+            StepAction.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) notificationsLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) else openAppSettings()
+            StepAction.BATTERY -> requestIgnoreBattery()
+            StepAction.PAIR -> withLocalNetwork { scanQr() }
+            StepAction.CHECK_PC -> withLocalNetwork { debugViewModel.check() }
+            StepAction.DRY_RUN -> withLocalNetwork { syncViewModel.sync(dryRun = true) }
+            StepAction.SYNC -> withLocalNetwork { syncViewModel.sync(dryRun = false) }
+        }
+    }
+
+    private fun copyText(label: String, text: String, done: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast(done)
     }
 
     override fun onResume() {
@@ -109,11 +158,13 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshEnvironment()
         syncViewModel.ensureBackground()
         syncViewModel.syncOnOpen()
+        debugViewModel.refresh()
         askNotifications(force = false)
     }
 
     private val notificationsLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         syncViewModel.refreshAuto()
+        debugViewModel.refresh()
     }
 
     /** Android 13+: без разрешения уведомление службы не видно (служба работает и так). Спрашиваем один раз. */
@@ -125,12 +176,6 @@ class MainActivity : ComponentActivity() {
         if (!force && store.notificationsAsked) return
         store.notificationsAsked = true
         notificationsLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-    }
-
-    private fun copyBgLog() {
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard.setPrimaryClip(ClipData.newPlainText("HealthBridge: журнал фона", syncViewModel.bgLogText()))
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast("Журнал фона скопирован")
     }
 
     /**

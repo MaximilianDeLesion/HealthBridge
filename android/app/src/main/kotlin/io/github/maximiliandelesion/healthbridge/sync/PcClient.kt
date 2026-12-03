@@ -99,6 +99,21 @@ class PcClient(private val host: String, private val port: Int, private val pinn
 
     fun hello(): HelloResponse = call("GET", "/v1/hello")
 
+    fun status(): PcStatus = call("GET", "/v1/status")
+
+    /** Пробный прогон (POST /v1/dry-run): ПК проверяет и считает, ничего не сохраняет. Без повторов. */
+    fun dryRun(batch: OutBatch): BatchResult =
+        call("POST", "/v1/dry-run", ProtocolJson.encodeToString(batch).toByteArray())
+
+    /** Сколько попыток понадобилось последнему [send] и его последний HTTP-код (0 — нет ответа). */
+    @Volatile
+    var lastAttempts: Int = 0
+        private set
+
+    @Volatile
+    var lastHttp: Int = 0
+        private set
+
     fun pair(key: String, deviceId: String, deviceName: String): PairResponse =
         call("POST", "/v1/pair", ProtocolJson.encodeToString(PairRequest(key, deviceId, deviceName)).toByteArray(), auth = false)
 
@@ -106,16 +121,19 @@ class PcClient(private val host: String, private val port: Int, private val pinn
      * Отправляет пакет; при сбое сети или 5xx повторяет с нарастающей паузой (A-16).
      * Повтор безопасен: тот же batch_id приёмник не применяет дважды.
      */
-    suspend fun send(batch: OutBatch, attempts: Int = 3): BatchResult {
+    suspend fun send(batch: OutBatch, attempts: Int = 3, pauseMs: Long = 2_000L): BatchResult {
         val body = ProtocolJson.encodeToString(batch).toByteArray()
-        var pause = 2_000L
+        var pause = pauseMs
         var last: Exception? = null
-        repeat(attempts) { i ->
+        repeat(attempts.coerceAtLeast(1)) { i ->
+            lastAttempts = i + 1
+            lastHttp = 0
             try {
-                return call("POST", "/v1/records", body)
+                return call<BatchResult>("POST", "/v1/records", body).also { lastHttp = 200 }
             } catch (e: PinMismatchException) {
                 throw e
             } catch (e: PcHttpException) {
+                lastHttp = e.status
                 if (e.status < 500) throw e
                 last = e
             } catch (e: IOException) {

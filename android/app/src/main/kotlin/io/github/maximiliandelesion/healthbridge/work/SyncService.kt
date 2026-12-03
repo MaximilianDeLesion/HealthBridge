@@ -53,7 +53,7 @@ class SyncService : Service() {
             else startForeground(NOTIFICATION_ID, n)
         } catch (e: Exception) {
             // Android 12+: из фона службу переднего плана можно запустить, только если снята оптимизация батареи.
-            log.add(SRC, "не запустилась: ${e.javaClass.simpleName} — снимите оптимизацию батареи")
+            log.add(SRC, "не запустилась: ${e.javaClass.simpleName} — снимите оптимизацию батареи", BgLog.Level.E, 2)
             stopSelf()
             return
         }
@@ -102,7 +102,7 @@ class SyncService : Service() {
             getSystemService(ConnectivityManager::class.java).registerNetworkCallback(request, cb)
             callback = cb
         } catch (e: RuntimeException) {
-            log.add(SRC, "слушатель Wi-Fi не зарегистрирован: ${e.javaClass.simpleName}")
+            log.add(SRC, "слушатель Wi-Fi не зарегистрирован: ${e.javaClass.simpleName}", BgLog.Level.E, 1)
         }
     }
 
@@ -130,13 +130,13 @@ class SyncService : Service() {
         val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HealthBridge:sync").apply { acquire(10 * 60_000L) }
         try {
             update("Отправка на ПК…")
-            val report = SyncRunner.run(this, dryRun = false, background = true)
+            val report = SyncRunner.run(this, dryRun = false, background = true, source = "служба, $why")
             if (report == null) {
                 log.add(SRC, "$why: пропуск — уже идёт другая синхронизация")
                 return false
             }
             val text = SyncWorker.shortText(report)
-            log.add(SRC, "$why: $text")
+            log.add(SRC, "$why: $text", SyncWorker.levelOf(report))
             SyncStore(this).autoStatus = "${SyncWorker.now()} (служба, $why) — $text"
             update(if (report.retryLater) "ПК не найден — повторю" else "Последняя отправка ${SyncWorker.now()}")
             if (!report.retryLater) SyncScheduler.followUp(this)
@@ -144,7 +144,7 @@ class SyncService : Service() {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            log.add(SRC, "$why: ошибка ${e.javaClass.simpleName}")
+            log.add(SRC, "$why: ошибка ${e.javaClass.simpleName}", BgLog.Level.E)
             return true
         } finally {
             if (wl.isHeld) wl.release()
@@ -198,7 +198,7 @@ class SyncService : Service() {
             try {
                 ContextCompat.startForegroundService(app, Intent(app, SyncService::class.java))
             } catch (e: Exception) {
-                BgLog.of(app).add(SRC, "не запущена ($source): ${e.javaClass.simpleName} — снимите оптимизацию батареи")
+                BgLog.of(app).add(SRC, "не запущена ($source): ${e.javaClass.simpleName} — снимите оптимизацию батареи", BgLog.Level.E, 2)
             }
         }
     }

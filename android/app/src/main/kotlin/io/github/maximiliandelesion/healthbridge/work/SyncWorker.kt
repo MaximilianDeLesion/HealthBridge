@@ -11,6 +11,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import io.github.maximiliandelesion.healthbridge.R
+import io.github.maximiliandelesion.healthbridge.sync.RetryPolicy
 import io.github.maximiliandelesion.healthbridge.sync.SyncReport
 import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
 import io.github.maximiliandelesion.healthbridge.sync.SyncStore
@@ -36,18 +37,25 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             log.add(via, "пропуск: автосинхронизация выключена или ПК не сопряжён")
             return Result.success()
         }
-        log.add(via, "запущена, попытка ${runAttemptCount + 1}; ${BgLog.network(applicationContext)}")
         SyncService.ensure(applicationContext, via) // надёжный режим: служба могла быть остановлена системой
+        // A-16: ПК недоступен несколько раз подряд — проверки по расписанию реже (до раза в час). Wi-Fi и кнопки — сразу.
+        val scheduled = SyncScheduler.TAG_PERIODIC in tags || SyncScheduler.TAG_FOLLOWUP in tags
+        if (scheduled && !RetryPolicy.due(store.failCount, store.lastFailAt, Instant.now())) {
+            val next = RetryPolicy.nextAt(store.failCount, store.lastFailAt)?.let { FMT.format(it.atZone(ZoneId.systemDefault())) }
+            log.add(via, "пропуск: ПК недоступен ${store.failCount} раз подряд, следующая попытка не раньше $next", step = 8)
+            return Result.success()
+        }
+        log.add(via, "запущена, попытка ${runAttemptCount + 1}; ${BgLog.network(applicationContext)}")
         val report = try {
-            SyncRunner.run(applicationContext, dryRun = false, background = true)
+            SyncRunner.run(applicationContext, dryRun = false, background = true, source = via)
         } catch (e: kotlinx.coroutines.CancellationException) {
             val reason = if (Build.VERSION.SDK_INT >= 31) " (причина ${stopReason})" else ""
-            log.add(via, "остановлена системой$reason")
+            log.add(via, "остановлена системой$reason", BgLog.Level.W)
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "background sync failed: ${e.javaClass.simpleName}")
             store.autoStatus = "${now()} — ошибка ${e.javaClass.simpleName}"
-            log.add(via, "ошибка ${e.javaClass.simpleName}")
+            log.add(via, "ошибка ${e.javaClass.simpleName}", BgLog.Level.E)
             return retryOrGiveUp()
         }
         if (report == null) { // идёт синхронизация с экрана или из службы
@@ -55,9 +63,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             return Result.success()
         }
         store.autoStatus = "${now()} ($via) — ${shortText(report)}"
-        log.add(via, shortText(report) + if (report.retryLater && runAttemptCount + 1 < MAX_RETRIES) " Повтор позже." else "")
+        val wifiRetry = report.retryLater && SyncScheduler.TAG_WIFI in tags && runAttemptCount + 1 < MAX_RETRIES
+        log.add(via, shortText(report) + if (wifiRetry) " Повтор позже." else "", levelOf(report))
         Log.i(TAG, "background sync ok=${report.ok} pending=${report.pending} retry=${report.retryLater}")
-        if (report.retryLater) return retryOrGiveUp()
+        // Периодическая придёт сама (с нарастающей паузой) — повторять её через WorkManager не нужно.
+        if (report.retryLater) return if (SyncScheduler.TAG_WIFI in tags) retryOrGiveUp() else Result.success()
         if (SyncScheduler.TAG_WIFI in tags) SyncScheduler.followUp(applicationContext)
         return Result.success()
     }
@@ -88,6 +98,13 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private val FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM HH:mm")
 
         fun now(): String = FMT.format(Instant.now().atZone(ZoneId.systemDefault()))
+
+        fun levelOf(r: SyncReport): BgLog.Level = when {
+            r.error != null -> BgLog.Level.E
+            r.retryLater -> BgLog.Level.W
+            r.stopped != null || !r.ok -> BgLog.Level.E
+            else -> BgLog.Level.I
+        }
 
         /** Одна строка для экрана: без значений здоровья, только итог. */
         fun shortText(r: SyncReport): String = when {

@@ -11,8 +11,10 @@ data class PcLink(val host: String, val port: Int, val fp: String, val name: Str
 /**
  * Настройки и состояние синхронизации в SharedPreferences приложения (резервная копия отключена в манифесте).
  * Здесь только адрес ПК, токен, отметки времени и токены изменений — никаких данных здоровья.
+ * Токен ПК хранится зашифрованным ключом Android Keystore ([cipher]); открытый токен прежних версий
+ * переносится при первом чтении.
  */
-class SyncStore(context: Context) {
+class SyncStore(context: Context, private val cipher: TokenCipher = KeystoreCipher) {
     private val p: SharedPreferences = context.applicationContext.getSharedPreferences("sync", Context.MODE_PRIVATE)
 
     val deviceId: String
@@ -22,19 +24,61 @@ class SyncStore(context: Context) {
         get() {
             val host = p.getString("pc.host", null) ?: return null
             val fp = p.getString("pc.fp", null) ?: return null
-            val token = p.getString("pc.token", null) ?: return null
+            val token = when (val t = TokenMigration.resolve(p.getString(K_TOKEN_PLAIN, null), p.getString(K_TOKEN_ENC, null), cipher)) {
+                is TokenMigration.Outcome.Ok -> {
+                    if (t.reEncrypted != null) p.edit().putString(K_TOKEN_ENC, t.reEncrypted).remove(K_TOKEN_PLAIN).commit()
+                    t.token
+                }
+                else -> return null
+            }
             return PcLink(host, p.getInt("pc.port", 8765), fp, p.getString("pc.name", null), token)
         }
         set(v) {
             val e = p.edit()
             if (v == null) {
-                listOf("pc.host", "pc.port", "pc.fp", "pc.name", "pc.token").forEach { e.remove(it) }
+                listOf("pc.host", "pc.port", "pc.fp", "pc.name", K_TOKEN_PLAIN, K_TOKEN_ENC).forEach { e.remove(it) }
             } else {
-                e.putString("pc.host", v.host).putInt("pc.port", v.port).putString("pc.fp", v.fp)
-                    .putString("pc.name", v.name).putString("pc.token", v.token)
+                e.putString("pc.host", v.host).putInt("pc.port", v.port).putString("pc.fp", v.fp).putString("pc.name", v.name)
+                val enc = runCatching { cipher.encrypt(v.token) }.getOrNull()
+                if (enc != null) e.putString(K_TOKEN_ENC, enc).remove(K_TOKEN_PLAIN)
+                else e.putString(K_TOKEN_PLAIN, v.token).remove(K_TOKEN_ENC) // Keystore недоступен — как раньше
             }
-            e.apply()
+            e.commit()
         }
+
+    /** Адрес ПК есть, а токен не расшифровывается (ключ Keystore потерян): нужно сопрячь заново. */
+    val tokenBroken: Boolean
+        get() = p.getString("pc.host", null) != null &&
+            TokenMigration.resolve(p.getString(K_TOKEN_PLAIN, null), p.getString(K_TOKEN_ENC, null), NoReencrypt(cipher)) is TokenMigration.Outcome.Broken
+
+    /** Токен хранится зашифрованным (для отчёта отладки). */
+    val tokenEncrypted: Boolean get() = p.getString(K_TOKEN_ENC, null) != null && p.getString(K_TOKEN_PLAIN, null) == null
+
+    private class NoReencrypt(private val c: TokenCipher) : TokenCipher {
+        override fun encrypt(plain: String): String = throw UnsupportedOperationException()
+        override fun decrypt(enc: String): String = c.decrypt(enc)
+    }
+
+    /** Попыток отправки одного пакета подряд внутри одной синхронизации (A-16), 1–10. */
+    var sendAttempts: Int
+        get() = p.getInt("send.attempts", RetryPolicy.DEFAULT_ATTEMPTS).coerceIn(1, RetryPolicy.MAX_ATTEMPTS)
+        set(v) = p.edit().putInt("send.attempts", v.coerceIn(1, RetryPolicy.MAX_ATTEMPTS)).apply()
+
+    /** Неудачных попыток подряд (ПК не найден / не ответил) и когда была первая и последняя — для паузы и экрана. */
+    val failCount: Int get() = p.getInt("fail.count", 0)
+    val failSince: Instant? get() = p.getLong("fail.since", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
+    val lastFailAt: Instant? get() = p.getLong("fail.last", 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
+
+    fun recordFailure(now: Instant = Instant.now()) {
+        val e = p.edit().putInt("fail.count", failCount + 1).putLong("fail.last", now.toEpochMilli())
+        if (failCount == 0) e.putLong("fail.since", now.toEpochMilli())
+        e.apply()
+    }
+
+    fun clearFailures() {
+        if (failCount == 0 && failSince == null) return
+        p.edit().remove("fail.count").remove("fail.since").remove("fail.last").apply()
+    }
 
     /** Последний введённый адрес (для формы сопряжения). */
     var lastHost: String
@@ -109,5 +153,7 @@ class SyncStore(context: Context) {
     companion object {
         const val DEFAULT_DAYS = 30
         private const val K_DEVICE_ID = "device_id"
+        private const val K_TOKEN_PLAIN = "pc.token"
+        private const val K_TOKEN_ENC = "pc.token.enc"
     }
 }

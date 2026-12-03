@@ -70,8 +70,50 @@ data class BatchResult(
     @SerialName("deleted_unknown") val deletedUnknown: Int = 0,
     val present: Int = 0,
     @SerialName("present_refused") val presentRefused: Int = 0,
+    @SerialName("by_type") val byType: Map<String, TypeCounts> = emptyMap(),
     val errors: List<BatchErrorItem> = emptyList(),
+    /** Ответ POST /v1/dry-run: ничего не сохранено. */
+    @SerialName("dry_run") val dryRun: Boolean = false,
 )
+
+@Serializable
+data class TypeCounts(val accepted: Int = 0, val duplicates: Int = 0, val rejected: Int = 0)
+
+/** GET /v1/status (docs/PROTOCOL.md). Поля S5 необязательные: у старого приёмника нет [version]. */
+@Serializable
+data class PcStatus(
+    val receiver: String = "",
+    val version: String? = null,
+    val proto: Int? = null,
+    val name: String? = null,
+    @SerialName("last_receive_at") val lastReceiveAt: String? = null,
+    @SerialName("last_mcp_call_at") val lastMcpCallAt: String? = null,
+    val counts: Map<String, Long> = emptyMap(),
+    @SerialName("db_records") val dbRecords: Long = 0,
+    val db: PcDb? = null,
+    val mcp: PcMcp? = null,
+    @SerialName("last_batch") val lastBatch: PcLastBatch? = null,
+    @SerialName("problems_24h") val problems24h: Int = 0,
+    @SerialName("last_problem") val lastProblem: PcProblem? = null,
+)
+
+@Serializable
+data class PcDb(val ok: Boolean = true, val error: String? = null, @SerialName("size_bytes") val sizeBytes: Long? = null)
+
+@Serializable
+data class PcMcp(val installed: Boolean? = null, @SerialName("last_call_at") val lastCallAt: String? = null, @SerialName("last_tool") val lastTool: String? = null)
+
+@Serializable
+data class PcLastBatch(
+    @SerialName("batch_id") val batchId: String = "",
+    val at: String? = null,
+    val accepted: Int = 0,
+    val duplicates: Int = 0,
+    val rejected: Int = 0,
+)
+
+@Serializable
+data class PcProblem(val at: String? = null, val step: String? = null, val level: String? = null, val code: String? = null, val message: String? = null)
 
 @Serializable
 data class HelloResponse(
@@ -80,7 +122,7 @@ data class HelloResponse(
     val version: String = "",
     val name: String = "",
     val paired: Boolean = false,
-    /** Необязательные возможности приёмника (docs/PROTOCOL.md, GET /v1/hello): deleted, present. */
+    /** Необязательные возможности приёмника (docs/PROTOCOL.md, GET /v1/hello): deleted, present, dry_run. */
     val features: List<String> = emptyList(),
 )
 

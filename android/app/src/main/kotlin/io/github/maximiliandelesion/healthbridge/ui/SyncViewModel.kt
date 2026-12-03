@@ -61,8 +61,13 @@ data class SyncUiState(
     /** «Синхронизировать в фоне надёжно» (служба переднего плана) и работает ли она сейчас. */
     val reliableEnabled: Boolean = true,
     val serviceRunning: Boolean = false,
-    /** Журнал фоновых попыток, новые сверху. */
-    val bgLog: List<String> = emptyList(),
+    /** Размер очереди на телефоне, байт (предупреждение при 80 % от предела). */
+    val pendingBytes: Long = 0,
+    /** Попыток отправки пакета подряд (A-16). */
+    val sendAttempts: String = io.github.maximiliandelesion.healthbridge.sync.RetryPolicy.DEFAULT_ATTEMPTS.toString(),
+    /** ПК недоступен столько попыток подряд; следующая по расписанию. */
+    val failCount: Int = 0,
+    val nextRetryAt: String? = null,
 )
 
 class SyncViewModel(app: Application) : AndroidViewModel(app) {
@@ -76,10 +81,14 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
             port = store.lastPort.toString(),
             days = store.days.toString(),
             summary = store.lastSummary,
+            sendAttempts = store.sendAttempts.toString(),
         )
     )
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
     private var job: Job? = null
+
+    /** Прогон с экрана закончился — обновить экран отладки. */
+    var onRunFinished: (() -> Unit)? = null
 
     init {
         refreshAuto()
@@ -97,12 +106,14 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
                 autoEnabled = store.autoEnabled,
                 autoStatus = store.autoStatus,
                 pending = SyncRunner.outbox(app).size,
+                pendingBytes = SyncRunner.outbox(app).bytes,
+                failCount = store.failCount,
+                nextRetryAt = io.github.maximiliandelesion.healthbridge.sync.RetryPolicy.nextAt(store.failCount, store.lastFailAt)?.let(::fmt),
                 batteryOk = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: true,
                 localNetworkOk = lan,
                 wifiEventAt = store.wifiEventAt?.let(::fmt),
                 reliableEnabled = store.reliableEnabled,
                 serviceRunning = io.github.maximiliandelesion.healthbridge.work.SyncService.running,
-                bgLog = io.github.maximiliandelesion.healthbridge.work.BgLog.of(app).read().asReversed().take(BG_LOG_SHOWN),
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -141,12 +152,11 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun clearBgLog() {
-        io.github.maximiliandelesion.healthbridge.work.BgLog.of(getApplication()).clear()
-        refreshAuto()
+    fun onSendAttempts(v: String) {
+        val d = v.filter(Char::isDigit).take(2)
+        _state.update { it.copy(sendAttempts = d) }
+        d.toIntOrNull()?.let { if (it > 0) store.sendAttempts = it }
     }
-
-    fun bgLogText(): String = io.github.maximiliandelesion.healthbridge.work.BgLog.of(getApplication()).read().joinToString("\n")
 
     fun setAuto(enabled: Boolean) {
         store.autoEnabled = enabled
@@ -252,6 +262,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
     fun forget() {
         val app = getApplication<Application>()
         store.pc = null
+        store.clearFailures()
         SyncScheduler.cancel(app)
         SyncRunner.outbox(app).clear()
         _state.update { it.copy(paired = null, checkedFp = null, fpFromLink = false, message = "ПК забыт. Отзовите устройство и на ПК: healthbridge revoke") }
@@ -267,11 +278,15 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun runSync(dryRun: Boolean, forceReconcile: Boolean, source: String = "кнопка") {
         if (SyncRunner.busy) _state.update { it.copy(message = "Идёт фоновая синхронизация — подождите…") }
-        val report = SyncRunner.run(getApplication(), dryRun, forceReconcile) { p -> _state.update { it.copy(progress = p) } }
-            ?: return
+        val report = try {
+            SyncRunner.run(getApplication(), dryRun, forceReconcile, source = source) { p -> _state.update { it.copy(progress = p) } }
+        } finally {
+            withContext(Dispatchers.Main) { onRunFinished?.invoke() }
+        } ?: return
         if (!dryRun) {
             io.github.maximiliandelesion.healthbridge.work.BgLog.of(getApplication())
-                .add(source, io.github.maximiliandelesion.healthbridge.work.SyncWorker.shortText(report))
+                .add(source, io.github.maximiliandelesion.healthbridge.work.SyncWorker.shortText(report),
+                    io.github.maximiliandelesion.healthbridge.work.SyncWorker.levelOf(report))
         }
         _state.update {
             it.copy(summary = report.summaryText(), message = when {
@@ -287,7 +302,6 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         val OPEN_SYNC_EVERY: java.time.Duration = java.time.Duration.ofMinutes(5)
-        const val BG_LOG_SHOWN = 15
     }
 
     private fun describe(e: Exception): String = when (e) {

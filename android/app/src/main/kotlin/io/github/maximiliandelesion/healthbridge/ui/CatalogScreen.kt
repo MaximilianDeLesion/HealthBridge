@@ -43,6 +43,8 @@ fun CatalogScreen(
     sdkActions: SdkProbeActions,
     syncState: SyncUiState,
     syncActions: SyncActions,
+    debugState: DebugUiState,
+    debugActions: DebugActions,
 ) {
     Scaffold(topBar = { TopAppBar(title = { Text("HealthBridge") }) }) { padding ->
         LazyColumn(
@@ -50,6 +52,7 @@ fun CatalogScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item { DebugCard(debugState, syncState, debugActions) }
             item { SyncCard(syncState, syncActions) }
             item { DeviceCard(state) }
             item { HealthConnectCard(state, actions) }

@@ -35,8 +35,7 @@ class SyncActions(
     val onDays: (String) -> Unit,
     val onCheck: () -> Unit,
     val onPair: () -> Unit,
-    val onSync: () -> Unit,
-    val onDryRun: () -> Unit,
+    val onSendAttempts: (String) -> Unit,
     val onReconcile: () -> Unit,
     val onForget: () -> Unit,
     val onReset: () -> Unit,
@@ -46,8 +45,6 @@ class SyncActions(
     val onAppSettings: () -> Unit,
     val onLocalNetwork: () -> Unit,
     val onReliable: (Boolean) -> Unit,
-    val onCopyBgLog: () -> Unit,
-    val onClearBgLog: () -> Unit,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -117,9 +114,14 @@ fun SyncCard(state: SyncUiState, actions: SyncActions) {
                     label = { Text("Глубина первой загрузки, дней") }, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
+                OutlinedTextField(
+                    value = state.sendAttempts, onValueChange = actions.onSendAttempts, singleLine = true, enabled = !state.busy,
+                    label = { Text("Попыток отправки пакета подряд (1–10)") }, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text("Между попытками пауза 2, 4, 8… с. Если ПК не ответил — следующая проверка через 15, 30, 60 мин.") },
+                )
+                Text("«Синхронизировать сейчас» и «Пробный прогон» — в карточке «Цепочка» вверху.", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = actions.onSync, enabled = !state.busy) { Text("Синхронизировать сейчас") }
-                    OutlinedButton(onClick = actions.onDryRun, enabled = !state.busy) { Text("Пробный прогон") }
                     OutlinedButton(onClick = actions.onReconcile, enabled = !state.busy) { Text("Сверить удаления") }
                     OutlinedButton(onClick = actions.onReset, enabled = !state.busy) { Text("Загрузить заново") }
                     OutlinedButton(onClick = actions.onForget, enabled = !state.busy) { Text("Забыть ПК") }
@@ -167,19 +169,25 @@ private fun AutoSection(state: SyncUiState, actions: SyncActions) {
         )
     }
     if (state.pending > 0) {
+        val full = state.pendingBytes >= io.github.maximiliandelesion.healthbridge.sync.Outbox.MAX_BYTES
+        val near = state.pendingBytes >= io.github.maximiliandelesion.healthbridge.sync.Outbox.WARN_BYTES
         Text(
-            "В очереди на телефоне пакетов: ${state.pending} — уйдут, когда ПК будет доступен.",
+            "В очереди на телефоне пакетов: ${state.pending} (${io.github.maximiliandelesion.healthbridge.diag.ChainBuilder.kb(state.pendingBytes)} из 200 МБ) — уйдут, когда ПК будет доступен." +
+                when {
+                    full -> " Очередь заполнена: новые данные не читаются, пока она не уйдёт (они не потеряны — остаются в Samsung Health)."
+                    near -> " Очередь почти заполнена — включите ПК."
+                    else -> ""
+                },
             style = MaterialTheme.typography.bodySmall,
+            color = if (near) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
         )
     }
-    if (state.autoEnabled) {
-        Text("Журнал фона (новые сверху):", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        if (state.bgLog.isEmpty()) Text("пока пусто", style = MaterialTheme.typography.bodySmall)
-        state.bgLog.forEach { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = actions.onCopyBgLog) { Text("Скопировать журнал") }
-            OutlinedButton(onClick = actions.onClearBgLog) { Text("Очистить") }
-        }
+    if (state.failCount > 0) {
+        Text(
+            "ПК не отвечал попыток подряд: ${state.failCount}. Следующая проверка по расписанию: ${state.nextRetryAt ?: "—"} " +
+                "(при подключении к Wi-Fi и кнопкой — сразу). Журнал — в карточке «Цепочка».",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
     if (!state.localNetworkOk) {
         Text(
