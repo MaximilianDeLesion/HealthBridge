@@ -342,6 +342,12 @@ Samsung Health Data SDK — основной источник (итог проб
 | `com.samsung.health.respiratory_rate` | `respiratory_rate` | запись за интервал | `avg_breaths_per_min`, `lower_breaths_per_min`, `upper_breaths_per_min` |
 | то же, `binning_data` | `respiratory_rate_bins` | ряд, `ref` = `id`, `unit` = `breaths_per_min` | точки `[время, вдохов в минуту]` |
 | поток с `resting_heart_rate` в имени | `resting_heart_rate` | мгновенная запись | `bpm` |
+| `com.samsung.shealth.vitality_score` (Energy score, строка за день) | `energy_score` | мгновенная запись за день, `id` = `daily:ГГГГ-ММ-ДД` | `score` (`total_score`), `sleeping_hr_bpm` (`shr_value`), `sleeping_hrv_ms` (`shrv_value`) |
+| то же (`shr_value`) | `resting_heart_rate` | мгновенная запись за день, `id` = `daily:ГГГГ-ММ-ДД` | `bpm`, `basis` = `sleeping_heart_rate` |
+
+Отдельного потока пульса покоя в архиве Samsung Health нет (проверено на настоящем архиве 03.12.2026). Пульс покоя
+Samsung — это пульс во сне из Energy score (`shr_value`); поэтому `resting_heart_rate` берётся оттуда с
+`basis: sleeping_heart_rate`. `day_time` — местный день (время в нём 00:00, дата — день записи).
 | `com.samsung.shealth.tracker.heart_rate` | `heart_rate` | ряд, `bpm` | точечные замеры и минутные интервалы `binning_data` |
 | `com.samsung.shealth.tracker.oxygen_saturation` | `oxygen_saturation` | ряд, `pct` | `spo2` |
 | `com.samsung.health.skin_temperature` | `skin_temperature` | ряд, `c` | `mean` интервалов (нет ряда — значение строки) |
