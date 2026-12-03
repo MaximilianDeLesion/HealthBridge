@@ -67,6 +67,7 @@ powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 uninstall-autostart
 | `uv run healthbridge pair` | QR-код, одноразовый ключ (5 мин) и отпечаток сертификата; ждёт сопряжения (`--window` — в окне) |
 | `uv run healthbridge devices` | сопряжённые устройства |
 | `uv run healthbridge revoke <device_id>` | отозвать устройство (`--all` — все, `--purge` — удалить и его данные) |
+| `uv run healthbridge import-export <папка или zip>` | импорт архива Samsung Health «Загрузить личные данные» (`--list` — только список потоков, `--dry-run` — без сохранения) |
 | `uv run healthbridge install-claude` | прописать MCP-сервер в конфиг Claude Desktop (с резервной копией; `--dry-run` — только показать) |
 | `uv run healthbridge mcp` | MCP-сервер по stdio; его запускает Claude Desktop, вручную не нужен |
 
@@ -91,6 +92,9 @@ powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 uninstall-autostart
 `get_period_summary`, `sync_status`. Ответы — компактный JSON, единицы в именах полей, не больше 200 элементов,
 длинные ряды прореживаются. `get_workout` у заплыва отдаёт отрезки (`laps`: длительность, гребки, стиль, темп на 100 м) и
 `swim_summary` (длина бассейна, число длин, итоги по стилям, отдых).
+Из архива (S6): записи `stress`, `heart_rate_variability`, `respiratory_rate`, `resting_heart_rate`, ряды
+`stress_bins`, `hrv_rmssd`, `hrv_sdnn`, `respiratory_rate_bins`; сводки — `stress_avg`, `hrv_rmssd_ms`,
+`respiratory_rate_per_min`. Где у типа есть данные SDK, архив не показывается (PROTOCOL.md, «Приоритет SDK»).
 
 ## Имитатор телефона
 Данные выдуманные. Удобно запускать с отдельной папкой данных, чтобы не смешивать с настоящими:
