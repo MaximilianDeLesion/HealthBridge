@@ -1,0 +1,229 @@
+name: release
+
+# Релиз по тегу v*: APK без Samsung Health Data SDK + пакет ПК-части + GitHub Release с заметками на русском.
+#   git tag v1.0.0 && git push origin v1.0.0
+# Ручной запуск (workflow_dispatch) собирает всё то же и кладёт в артефакты запуска, но релиз НЕ публикует.
+#
+# Ключ подписи APK (необязательно, но нужен, чтобы новые версии ставились поверх старых).
+# Создаётся один раз скриптом android/tools/new-release-key.ps1; в репозитории его нет. Секреты репозитория:
+#   HB_KEYSTORE_BASE64, HB_KEYSTORE_PASSWORD, HB_KEY_ALIAS, HB_KEY_PASSWORD.
+# Если секретов нет, APK подписывается временным отладочным ключом, и в заметках релиза об этом сказано.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_NAME: HealthBridge
+
+jobs:
+  check:
+    name: версии и заметки
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)
+          pc=$(sed -n 's/^version = "\(.*\)"/\1/p' pc/pyproject.toml | head -n1)
+          py=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' pc/src/healthbridge/__init__.py)
+          echo "Android: $apk, ПК (pyproject): $pc, ПК (__init__): $py"
+          [ -n "$apk" ] && [ "$apk" = "$pc" ] && [ "$pc" = "$py" ] \
+            || { echo "::error::Версии Android и ПК не совпадают"; exit 1; }
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [ "$GITHUB_REF_NAME" = "v$apk" ] \
+              || { echo "::error::Тег $GITHUB_REF_NAME не равен v$apk (версия в коде)"; exit 1; }
+          fi
+          [ -f "docs/release-notes/v$apk.md" ] \
+            || { echo "::error::Нет файла заметок docs/release-notes/v$apk.md"; exit 1; }
+          echo "version=$apk" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: APK без SDK
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      signing: ${{ steps.verify.outputs.signing }}
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Ключ подписи
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.HB_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.HB_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HB_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.HB_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KS_B64" ]; then
+            echo "::warning::Секрет HB_KEYSTORE_BASE64 не задан: APK будет подписан временным отладочным ключом"
+            exit 0
+          fi
+          [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ] \
+            || { echo "::error::Задан HB_KEYSTORE_BASE64, но нет пароля или алиаса ключа"; exit 1; }
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "HB_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+            echo "HB_KEYSTORE_PASSWORD=$KS_PASS"
+            echo "HB_KEY_ALIAS=$KEY_ALIAS"
+            echo "HB_KEY_PASSWORD=$KEY_PASS"
+          } >> "$GITHUB_ENV"
+          echo "::add-mask::$KS_PASS"
+          echo "::add-mask::$KEY_PASS"
+
+      - name: Тесты и сборка release (без SDK)
+        # -PnoSamsungSdk: даже если AAR окажется в android/libs/, в APK он не попадёт.
+        run: ./gradlew --no-daemon --stacktrace -PnoSamsungSdk testDebugUnitTest assembleRelease
+
+      - name: Проверка APK
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/healthbridge-release.apk
+          ls -l app/build/outputs/apk/release/
+          [ -f "$apk" ] || { echo "::error::Нет $apk (APK не подписан?)"; exit 1; }
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          dex = [n for n in z.namelist() if n.startswith("classes") and n.endswith(".dex")]
+          assert dex, "в APK нет classes*.dex"
+          own = sdk = False
+          for n in dex:
+              data = z.read(n)
+              own |= b"io/github/maximiliandelesion/healthbridge" in data   # контроль: dex читается
+              sdk |= b"com/samsung/android/sdk/health/data/" in data
+          assert own, "в dex нет классов самого приложения: проверка не работает"
+          assert not sdk, "В APK найдены классы Samsung Health Data SDK: распространять нельзя"
+          bad = [n for n in z.namelist() if "samsung-health-data" in n.lower()]
+          assert not bad, f"в APK файлы SDK: {bad}"
+          print("OK: классов Samsung Health Data SDK в APK нет (dex:", len(dex), ")")
+          PY
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          certs=$("$bt/apksigner" verify --print-certs -v "$apk")
+          echo "$certs" | grep -E "Verifies|Verified using|certificate (DN|SHA-256)"
+          if echo "$certs" | grep -q "Android Debug"; then signing=debug; else signing=release; fi
+          echo "signing=$signing" >> "$GITHUB_OUTPUT"
+          "$bt/aapt2" dump badging "$apk" | grep -E "^package:|sdkVersion:"
+
+      - name: Имя файла
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp app/build/outputs/apk/release/healthbridge-release.apk \
+             "$GITHUB_WORKSPACE/dist/healthbridge-${{ needs.check.outputs.version }}.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  pc:
+    name: пакет ПК-части
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pc/uv.lock
+      - name: Тесты
+        working-directory: pc
+        run: |
+          uv sync --locked
+          uv run pytest -q
+      - name: Сборка wheel и sdist
+        working-directory: pc
+        run: uv build --out-dir ../dist
+      - name: Архив для Windows (README, docs, pc)
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="${{ needs.check.outputs.version }}"
+          git archive --format=zip --prefix=HealthBridge/ -o "dist/healthbridge-pc-$v.zip" HEAD README.md LICENSE docs pc
+          unzip -l "dist/healthbridge-pc-$v.zip" | grep -E "pc/tools/hb.ps1|pc/pyproject.toml|pc/uv.lock"
+          ! unzip -l "dist/healthbridge-pc-$v.zip" | grep -E "\.db$|\.pem$|\.key$|\.jks$|\.aar$|\.apk$"
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-pc
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: заметки и GitHub Release
+    needs: [check, android, pc]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+      - name: Заметки
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="${{ needs.check.outputs.version }}"
+          cd dist && sha256sum * > SHA256SUMS.txt && cd ..
+          {
+            cat "docs/release-notes/v$v.md"
+            echo
+            echo "## Подпись APK"
+            if [ "${{ needs.android.outputs.signing }}" = "release" ]; then
+              echo "APK подписан постоянным ключом релиза: следующие версии ставятся поверх этой."
+            else
+              echo "⚠️ Ключ подписи релиза не настроен: этот APK подписан временным отладочным ключом сборки."
+              echo "Новая версия, собранная с другим ключом, поверх него не встанет: прежнюю придётся удалить"
+              echo "(сопряжение с ПК тогда повторяется)."
+            fi
+            echo
+            echo "## Контрольные суммы (SHA-256)"
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          ls -l dist
+      - name: Публикация релиза (только по тегу)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$APP_NAME ${{ needs.check.outputs.version }}" \
+            --notes-file notes.md
+      - name: Релиз не публиковался (ручной запуск)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: echo "Ручной запуск - релиз не создан, файлы в артефактах запуска, заметки в сводке."
