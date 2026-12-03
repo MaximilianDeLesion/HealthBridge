@@ -30,8 +30,8 @@ android {
         // SDK Samsung требует API 29; сборка без SDK остаётся на minSdk 28 (ТЗ).
         minSdk = if (withSamsungSdk) 29 else 28
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.0.0"
+        versionCode = 11
+        versionName = "1.1.0"
     }
 
     // Подпись релиза (S7). Ключ в git не лежит: путь и пароли приходят из переменных окружения
@@ -118,4 +118,19 @@ dependencies {
     }
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+}
+
+// S9: снимки экранов Compose на JVM (Robolectric + Roborazzi), без телефона:
+//   gradlew testDebugUnitTest -PrecordShots --tests "*ScreenshotTest"
+// Снимки пишутся в папку сборки (она вне Google Диска), а не в репозиторий. Без -PrecordShots экраны только
+// отрисовываются (так в CI): проверка, что ни один не падает. Gradle-плагин Roborazzi не подключаем: он не
+// принимает папку сборки на другом диске, чем проект (а сборка с SDK идёт с subst-буквы).
+tasks.withType<Test>().configureEach {
+    systemProperty("hb.shots.dir", layout.buildDirectory.dir("outputs/roborazzi").get().asFile.absolutePath)
+    if (providers.gradleProperty("recordShots").isPresent) systemProperty("roborazzi.test.record", "true")
 }
