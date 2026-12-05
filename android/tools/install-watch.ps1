@@ -55,15 +55,23 @@ function Invoke-Adb([string[]]$adbArgs) {
 
 # --- 1. adb ---
 Write-Step 'Ищу adb'
-$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
-if (-not (Test-Path $adb)) {
-    $sdkRoot = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT) | Where-Object { $_ -and (Test-Path (Join-Path $_ 'platform-tools\adb.exe')) } | Select-Object -First 1
-    if ($sdkRoot) { $adb = Join-Path $sdkRoot 'platform-tools\adb.exe' }
-    elseif (Get-Command adb -ErrorAction SilentlyContinue) { $adb = (Get-Command adb).Source }
-    else {
-        Stop-WithHint ('Не найден adb. Поставьте пакет Android SDK Platform-Tools (Android Studio → SDK Manager → SDK Tools → ' +
-            'Android SDK Platform-Tools) — adb появится в %LOCALAPPDATA%\Android\Sdk\platform-tools.')
-    }
+# Папки Android SDK по порядку: переменные окружения, обычная папка, затем папка Claude Desktop из Microsoft Store
+# (MSIX): если SDK ставила сессия Claude, Windows перенаправила запись в %LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local,
+# и из обычного окна PowerShell по пути %LOCALAPPDATA%\Android\Sdk его не видно.
+function Get-SdkCandidates {
+    $list = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA 'Android\Sdk'))
+    $list += Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName 'LocalCache\Local\Android\Sdk' }
+    return $list | Where-Object { $_ }
+}
+$adb = Get-SdkCandidates | ForEach-Object { Join-Path $_ 'platform-tools\adb.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $adb -and (Get-Command adb -ErrorAction SilentlyContinue)) { $adb = (Get-Command adb).Source }
+if (-not $adb) {
+    Stop-WithHint ("Не найден adb (искал: $((Get-SdkCandidates) -join '; '); и adb в PATH).`n" +
+        'Поставьте Android SDK Platform-Tools одной командой в окне PowerShell:' + "`n" +
+        '  winget install Google.PlatformTools' + "`n" +
+        'затем откройте новое окно PowerShell и запустите скрипт ещё раз. Или: Android Studio → SDK Manager → SDK Tools → ' +
+        'Android SDK Platform-Tools.')
 }
 Write-Host "    $adb"
 # Сервер adb — отдельным процессом без перехвата вывода: иначе запущенный им фоновый процесс держит канал вывода

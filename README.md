@@ -167,6 +167,7 @@ powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 install-claude
 
 | Что видно | Что делать |
 |---|---|
+| Установка на часы: `adb.exe … не распознано как имя командлета` или «Не найден adb» | Android SDK, поставленный из Claude Desktop (Microsoft Store), лежит в `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local\Android\Sdk`, а не в `%LOCALAPPDATA%\Android\Sdk`. Ставьте скриптом `android\tools\install-watch.ps1` — он ищет в обеих папках; нет `adb` совсем — `winget install Google.PlatformTools` ([docs/WATCH.md](docs/WATCH.md)). |
 | Окно PowerShell закрывается сразу при двойном щелчке по `.ps1` | Запускайте команды из открытого окна PowerShell (Пуск → PowerShell → `cd C:\HealthBridge`). |
 | `Не найден uv` | `winget install --id=astral-sh.uv -e`, затем откройте новое окно PowerShell. |
 | Телефон пишет «ПК не найден» (шаг 5 цепочки) | Приёмник не запущен (значок в трее красный или его нет): `hb.ps1 install-autostart`. Или это брандмауэр: Windows Defender Firewall → «Разрешить взаимодействие с приложением» → `pythonw.exe` (из `%LOCALAPPDATA%\HealthBridge\venv\Scripts`) в **частной** сети (TCP 8765 и UDP 5353 для mDNS). Или Wi-Fi с изоляцией клиентов / сеть помечена как «общедоступная» — сделайте её частной. |

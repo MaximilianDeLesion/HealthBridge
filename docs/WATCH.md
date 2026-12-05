@@ -12,8 +12,12 @@
 
 - **Часы** Galaxy Watch4 или новее (Wear OS 3+), сопряжённые с телефоном через Galaxy Wearable.
 - **Телефон** с HealthBridge **1.3.0** или новее.
-- **ПК** с `adb` (Android SDK Platform-Tools). Если вы собирали HealthBridge с SDK, `adb` уже есть в
-  `%LOCALAPPDATA%\Android\Sdk\platform-tools`.
+- **ПК** с `adb` (Android SDK Platform-Tools). Скрипт установки ищет его сам: в `ANDROID_HOME`, в
+  `%LOCALAPPDATA%\Android\Sdk`, в папке Claude Desktop (см. ниже) и в `PATH`. Если `adb` нет нигде, поставьте его
+  одной командой в окне PowerShell: `winget install Google.PlatformTools` (затем откройте новое окно).
+- Если Android SDK ставила сессия Claude в Claude Desktop из Microsoft Store, он лежит не в `%LOCALAPPDATA%\Android\Sdk`,
+  а в `%LOCALAPPDATA%\Packages\Claude_<буквы>\LocalCache\Local\Android\Sdk`: Windows перенаправляет туда запись
+  приложений из Store. Из обычного окна PowerShell по старому пути его не видно; скрипты HealthBridge смотрят в обе папки.
 - Часы и ПК в **одной сети Wi‑Fi**.
 - **Одна подпись у двух APK.** Wearable Data Layer передаёт данные только между приложениями с одинаковым
   именем пакета и одной подписью. Поэтому APK для часов берите из той же сборки, что и APK телефона:
@@ -129,6 +133,12 @@ powershell -ExecutionPolicy Bypass -File android\tools\build-with-sdk.ps1 -OutDi
 | На часах «Телефон не на связи» | Часы не соединены с телефоном по Bluetooth. Заряд уйдёт, когда связь появится. |
 | На часах «Отправлено», а в «Сводке» пусто | Подписи APK часов и телефона разные (см. «Что понадобится») или на телефоне HealthBridge старше 1.3.0. Откройте HealthBridge на телефоне: он заберёт заряд сам. |
 | Уведомления нет, хотя заряд ниже порога | Разрешите HealthBridge уведомления (Настройки Android → Приложения → HealthBridge → Уведомления). Проверьте, что в «Настройки → Часы» предупреждение включено. |
+| `… adb.exe … не распознано как имя командлета` (ручная команда `adb`) | `adb` лежит не там, где указано в команде (см. «Что понадобится» про Claude Desktop из Store). Пользуйтесь скриптом `install-watch.ps1`: он сам находит `adb`. |
+| «Не найден adb» | Поставьте `winget install Google.PlatformTools`, откройте новое окно PowerShell и запустите скрипт снова. |
 
-Без скрипта то же делают команды `adb` (из `%LOCALAPPDATA%\Android\Sdk\platform-tools`):
-`adb pair <IP:порт> <код>`, `adb connect <IP:порт>`, `adb install -r healthbridge-wear.apk`.
+Без скрипта то же делают команды `adb pair <IP:порт> <код>`, `adb connect <IP:порт>`, `adb install -r healthbridge-wear.apk`.
+Путь к `adb.exe` в окне PowerShell покажет команда:
+
+```powershell
+Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk", "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Local\Android\Sdk" -Recurse -Filter adb.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+```

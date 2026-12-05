@@ -65,8 +65,15 @@ Write-Host "    $javaVersionLine"
 
 # --- 2. Android SDK ---
 Write-Step 'Проверяю Android SDK'
-$sdkRoot = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA 'Android\Sdk')) |
-    Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+# Кроме обычных мест — папка Claude Desktop из Microsoft Store (MSIX): если SDK ставила сессия Claude, Windows перенаправила
+# запись в %LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local, и из обычного окна PowerShell %LOCALAPPDATA%\Android\Sdk пуст.
+$sdkCandidates = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA 'Android\Sdk'))
+$sdkCandidates += Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue |
+    ForEach-Object { Join-Path $_.FullName 'LocalCache\Local\Android\Sdk' }
+$sdkExisting = @($sdkCandidates | Where-Object { $_ -and (Test-Path $_) })
+# Предпочтительно SDK, где уже есть нужная платформа.
+$sdkRoot = ($sdkExisting | Where-Object { Test-Path (Join-Path $_ "platforms\$RequiredPlatform") } | Select-Object -First 1)
+if (-not $sdkRoot) { $sdkRoot = $sdkExisting | Select-Object -First 1 }
 if (-not $sdkRoot) {
     Stop-WithHint ('Не найден Android SDK. Установите Android Studio или command-line tools и задайте ANDROID_HOME ' +
         '(обычно %LOCALAPPDATA%\Android\Sdk).')
@@ -201,7 +208,7 @@ if ($Install) {
     $adb = Join-Path $sdkRoot 'platform-tools\adb.exe'
     if (-not (Test-Path $adb)) {
         $cmd = Get-Command adb -ErrorAction SilentlyContinue
-        if ($cmd) { $adb = $cmd.Source } else { Stop-WithHint 'Не найден adb. Поставьте пакет platform-tools (SDK Manager или sdkmanager "platform-tools").' }
+        if ($cmd) { $adb = $cmd.Source } else { Stop-WithHint 'Не найден adb. Поставьте пакет platform-tools (winget install Google.PlatformTools, SDK Manager или sdkmanager "platform-tools").' }
     }
     $devices = (& $adb devices) | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' }
     if (-not $devices) {
