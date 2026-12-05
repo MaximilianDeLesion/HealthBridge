@@ -134,6 +134,14 @@ powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 install-claude
   проверен системой, токен действует), 10 «MCP на сервере» (вход для Claude включён, Claude обращался к данным).
   Кнопка — «Проверить сервер».
 
+## Заряд часов (по желанию)
+
+Заряд Galaxy Watch Samsung Health не отдаёт, поэтому у HealthBridge есть маленькое приложение для часов (Wear OS).
+Оно присылает заряд на телефон. Телефон предупреждает в шторке, когда заряд ниже порога (Настройки → Часы, по
+умолчанию 20 %), и показывает его в «Сводке». История заряда уходит на ПК или сервер (`watch_battery`).
+На часы приложение ставится один раз с ПК по Wi‑Fi скриптом `android	ools\install-watch.ps1`. APK часов должен
+быть из той же сборки, что и телефонный. Инструкция — [docs/WATCH.md](docs/WATCH.md).
+
 ## Импорт архива Samsung Health (по желанию)
 Стресса, HRV (вариабельности пульса), пульса покоя и частоты дыхания нет ни в SDK, ни в Health Connect. Они есть в архиве,
 который Samsung Health выгружает сам. Архив разбирает ПК, телефон не нужен. Заодно загрузится история старше первой синхронизации.
@@ -210,7 +218,7 @@ powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 install-claude
 - [pc/README.md](pc/README.md) — ПК-часть: команды, хранилище, MCP-инструменты, имитатор телефона, тесты.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — протокол обмена телефон ↔ ПК; [docs/TZ.md](docs/TZ.md) — техническое задание;
   [docs/PLAN.md](docs/PLAN.md) и [docs/PROGRESS.md](docs/PROGRESS.md) — этапы и состояние.
-- [docs/SDK_SETUP.md](docs/SDK_SETUP.md) — сборка с Samsung Health Data SDK; [docs/CHECKS.md](docs/CHECKS.md) — сценарии проверки этапов;
+- [docs/SDK_SETUP.md](docs/SDK_SETUP.md) — сборка с Samsung Health Data SDK; [docs/WATCH.md](docs/WATCH.md) — приложение для часов (`android/wear/`); [docs/CHECKS.md](docs/CHECKS.md) — сценарии проверки этапов;
   [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) — приёмка v1; [docs/RELEASE.md](docs/RELEASE.md) — как выпускается релиз.
 - Android — `android/` (Kotlin, Jetpack Compose), ПК — `pc/` (Python 3.11+, `uv`). CI: `android.yml`, `pc.yml`, `release.yml`.
 - Снимки всех экранов (светлая и тёмная тема, телефон и Fold) — на ПК без телефона:

@@ -184,10 +184,15 @@ if ($NoSdk -and $hasSdk) { Stop-WithHint 'Сборка -NoSdk, но классы
 
 Write-Host ""
 Write-Host ("APK готов (" + $(if ($hasSdk) { 'с Samsung Health Data SDK' } else { 'без SDK' }) + "): $($apk.FullName)") -ForegroundColor Green
+# S8: та же сборка собирает и приложение для часов (модуль wear), подписанное тем же ключом, что и телефонное.
+$wearApk = Get-ChildItem (Join-Path $buildDir 'wear\outputspk\debug') -Filter '*.apk' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($wearApk) { Write-Host "APK для часов: $($wearApk.FullName) (ставится на часы: android	ools\install-watch.ps1)" -ForegroundColor Green }
 if ($OutDir) {
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     Copy-Item $apk.FullName -Destination $OutDir -Force
-    Write-Host "Скопирован в: $OutDir"
+    if ($wearApk) { Copy-Item $wearApk.FullName -Destination (Join-Path $OutDir 'healthbridge-wear.apk') -Force }
+    Write-Host ("Скопирован в: $OutDir" + $(if ($wearApk) { ' (и healthbridge-wear.apk для часов)' } else { '' }))
 }
 
 # --- 7. Установка ---
