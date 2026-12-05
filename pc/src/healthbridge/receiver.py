@@ -406,7 +406,10 @@ class Handler(BaseHTTPRequestHandler):
 
 class ReceiverServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False  # Windows: SO_REUSEADDR would allow two receivers on one port
+    # Windows: SO_REUSEADDR would allow two receivers on one port, so keep it off there.
+    # Linux (server behind Caddy): without it a restarted receiver cannot bind for ~60 s because of
+    # TIME_WAIT connections with the proxy, and Caddy answers 502 meanwhile.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, settings: Settings, host: str, port: int, networks=None):
         self.settings = settings

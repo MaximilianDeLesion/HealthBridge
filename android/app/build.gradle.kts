@@ -30,8 +30,8 @@ android {
         // SDK Samsung требует API 29; сборка без SDK остаётся на minSdk 28 (ТЗ).
         minSdk = if (withSamsungSdk) 29 else 28
         targetSdk = 37
-        versionCode = 11
-        versionName = "1.1.0"
+        versionCode = 12
+        versionName = "1.2.0"
     }
 
     // Подпись релиза (S7). Ключ в git не лежит: путь и пароли приходят из переменных окружения
