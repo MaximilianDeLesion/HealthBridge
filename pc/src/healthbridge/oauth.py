@@ -9,6 +9,7 @@ import hmac
 import html
 import json
 import logging
+import re
 import secrets
 import sqlite3
 import threading
@@ -350,9 +351,14 @@ button{{padding:.6rem 1.2rem;font-size:1rem}}.err{{color:#b3261e}}.muted{{color:
 @media (prefers-color-scheme: dark){{body{{background:#121214;color:#e6e6ea}}.muted{{color:#a0a0a8}}}}</style></head>
 <body><h1>HealthBridge</h1><p><b>{name}</b> просит доступ на чтение данных здоровья.</p>
 <p class="muted">После входа браузер вернётся на {target}.</p>{body}</body></html>"""
+        # form-action also governs the 302 after POST /login: allow the (allow-listed) redirect origin,
+        # otherwise Chrome silently blocks the return to Claude after a correct password.
+        ru = urlsplit(str(params.redirect_uri))
+        back = f" {ru.scheme}://{ru.netloc}" if ru.scheme in ("https", "http") and re.fullmatch(
+            r"[A-Za-z0-9.\-]+(:[0-9]{1,5})?", ru.netloc or "") else ""
         return HTMLResponse(page, status_code=status, headers={
             "Cache-Control": "no-store", "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+            "Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'{back}; "
                                        "frame-ancestors 'none'", "Referrer-Policy": "no-referrer"})
 
     @staticmethod

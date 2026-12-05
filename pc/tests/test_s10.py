@@ -361,8 +361,12 @@ def test_oauth_flow_to_sync_status_and_refresh(stack):
     req = login_flow(st, cid, (verifier, challenge))
     status, hdrs, page = http_req(port, "GET", f"/login?req={req}")
     assert status == 200 and b"Claude test" in page and hdrs.get("x-frame-options") == "DENY"
-    status, _, page = form(port, "/login", {"req": req, "password": "wrong password!"})
+    # Chrome applies form-action to the 302 after POST /login: the redirect origin must be allowed
+    back = urlsplit(REDIRECT)
+    assert f"form-action 'self' {back.scheme}://{back.netloc};" in hdrs.get("content-security-policy", "")
+    status, hdrs, page = form(port, "/login", {"req": req, "password": "wrong password!"})
     assert status == 401 and "Неверный пароль".encode() in page
+    assert f"form-action 'self' {back.scheme}://{back.netloc};" in hdrs.get("content-security-policy", "")
     status, hdrs, _ = form(port, "/login", {"req": req, "password": PASSWORD})
     assert status == 302
     loc = urlsplit(hdrs["location"])
