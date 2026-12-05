@@ -45,9 +45,18 @@ Telegram-бот (на том же VPS) ── stdio ──► healthbridge mcp  
    ```
    Скрипт создаёт пользователя `healthbridge`, ставит uv и Python, окружение, `config.json`, юниты и запускает
    `healthbridge-receiver`, `healthbridge-mcp-http`, `healthbridge-backup.timer`. Повторный запуск — обновление.
-3. Caddy: `apt install caddy`, затем блок `hb.…` из `deploy/Caddyfile.example` в `/etc/caddy/Caddyfile`
-   (если на корневом имени уже работает бот через Caddy — добавить второй блок рядом; если 80/443 занимает другой
-   прокси — перенести туда те же маршруты). `systemctl reload caddy`.
+3. Caddy: `apt install caddy`. Блок `hb.…` из `deploy/Caddyfile.example` держите отдельным файлом
+   (например, `/etc/caddy/healthbridge.caddy`) и подключите его строкой `import /etc/caddy/healthbridge.caddy`
+   в `/etc/caddy/Caddyfile`: так он не смешивается с чужими блоками (например, бота на корневом имени) и обновляется
+   заменой одного файла. `caddy validate --config /etc/caddy/Caddyfile`, затем `systemctl reload caddy`.
+   - Если 80/443 занимает другой веб-прокси — перенесите туда те же маршруты.
+   - Если 443 занят не веб-сервером, а, например, VPN с Reality: он не умеет передавать чужие соединения по SNI.
+     Тогда на 443 ставится SNI-распределитель (haproxy или nginx `stream` с `ssl_preread`): соединения с SNI `<host>`
+     идут в Caddy на внутренний порт, остальные — в VPN. Передавайте адрес клиента через proxy protocol
+     (haproxy `send-proxy-v2` / nginx `proxy_protocol on;`) и включите его приём в Caddy
+     (`servers { listener_wrappers { proxy_protocol { allow 127.0.0.1/32 } tls } }`) и в VPN, если он это умеет;
+     иначе лимиты входа и журнал увидят 127.0.0.1 вместо адреса клиента. Порт 80 оставьте Caddy для выпуска
+     сертификата Let's Encrypt.
 4. Firewall: `ufw allow 22,80,443/tcp && ufw enable` (сначала убедитесь, что SSH-порт разрешён).
 5. Пароль владельца (для входа Claude): `sudo healthbridge set-owner-password` (не короче 10 символов;
    смена пароля отзывает все токены).
@@ -82,11 +91,21 @@ Claude → Настройки → Коннекторы → «Добавить с
 и запуск `sudo -n -u healthbridge /usr/local/bin/healthbridge mcp` (обёртка сама подставляет папку данных).
 MCP только читает; лимиты и `mcp.allowed_types` — те же.
 
+Если бот работает как пользовательская служба (`systemctl --user`), без входа пользователя в систему она
+не запустится и остановится после выхода из SSH. Включите для пользователя бота
+`sudo loginctl enable-linger <bot-user>`: тогда его службы стартуют при загрузке сервера и работают постоянно.
+
 ## Перенос истории с ПК
 Телефон после переключения на сервер пришлёт последние 30 дней; более старую историю переносит копия базы ПК.
-1. На ПК закройте приёмник (иконка в трее → «Выход»), скопируйте `%USERPROFILE%\HealthBridge\healthbridge.db`.
-2. На сервер: `scp healthbridge.db <user>@<сервер>:/tmp/pc.db`, затем
-   `sudo install -o healthbridge -m 0600 /tmp/pc.db /var/lib/healthbridge/pc-import.db && rm /tmp/pc.db`.
+1. На ПК закройте приёмник (иконка в трее → «Выход») и сделайте согласованную копию базы через sqlite backup API —
+   простое копирование файла может захватить незаписанные изменения (WAL) не полностью. В PowerShell:
+   ```powershell
+   & "$env:LOCALAPPDATA\HealthBridge\venv\Scripts\python.exe" -c "import sqlite3,os; h=os.path.join(os.environ['USERPROFILE'],'HealthBridge'); s=sqlite3.connect(os.path.join(h,'healthbridge.db')); d=sqlite3.connect(os.path.join(h,'pc-export.db')); s.backup(d); print(d.execute('PRAGMA integrity_check').fetchone()[0]); d.close(); s.close()"
+   ```
+   Должно напечатать `ok`; копия — `%USERPROFILE%\HealthBridge\pc-export.db`.
+2. На сервер — в свою домашнюю папку, а не в `/tmp`, где файл видят все пользователи:
+   `scp "$env:USERPROFILE\HealthBridge\pc-export.db" <user>@<сервер>:pc-import.db`, затем на сервере
+   `sudo install -o healthbridge -m 0600 ~/pc-import.db /var/lib/healthbridge/pc-import.db && rm ~/pc-import.db`.
 3. `sudo healthbridge import-db /var/lib/healthbridge/pc-import.db --dry-run` — посчитать, затем без `--dry-run`.
    Повтор безопасен: записи сверяются по ключу (источник, тип, id), новее — обновляются, остальные не трогаются;
    устройства, ключи сопряжения и журнал ПК не переносятся. Потом файл можно удалить.
