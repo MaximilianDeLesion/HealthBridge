@@ -37,6 +37,11 @@ class WatchStore(private val p: SharedPreferences) {
         get() = if (p.contains("alerted_at")) p.getInt("alerted_at", 0) else null
         set(v) = p.edit().apply { if (v == null) remove("alerted_at") else putInt("alerted_at", v) }.apply()
 
+    /** 1.3.2: пользователь смахнул предупреждение — не показывать снова до зарядки или падения на 10 %. */
+    var dismissed: Boolean
+        get() = p.getBoolean("dismissed", false)
+        set(v) = p.edit().putBoolean("dismissed", v).apply()
+
     /** Разрешение на уведомления для предупреждения о часах уже спрашивали (Android 13+). */
     var notificationsAsked: Boolean
         get() = p.getBoolean("notifications_asked", false)

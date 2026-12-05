@@ -36,23 +36,47 @@ data class WatchAlertSettings(
 
 /**
  * Что сделать с уведомлением. [alertedAt] — новый заряд последнего уведомления (null — предупреждения нет).
- * [notify] — показать (или обновить) уведомление; [cancel] — убрать его из шторки.
+ * [notify] — показать (или обновить) уведомление; [cancel] — убрать его из шторки; [dismissed] — новое значение
+ * отметки «пользователь смахнул»; [reason] — причина для журнала (без значений здоровья).
  */
-data class AlertDecision(val notify: Boolean, val cancel: Boolean, val alertedAt: Int?)
+data class AlertDecision(
+    val notify: Boolean,
+    val cancel: Boolean,
+    val alertedAt: Int?,
+    val dismissed: Boolean = false,
+    val reason: String = "",
+)
 
 /**
  * Когда предупреждать (S8). «Ниже порога» — `level < threshold`. Предупреждение одно до зарядки: часы поставили на
  * зарядку или заряд снова не ниже порога — предупреждение снимается и следующее будет при новом падении.
  * С [WatchAlertSettings.repeat] — повтор, когда заряд упал ещё на [REPEAT_STEP] % от прошлого уведомления.
+ *
+ * 1.3.2: решение учитывает, есть ли уведомление в шторке на самом деле ([visible]). Отметка «уже предупредили»
+ * хранится в настройках и переживает перезапуск, а само уведомление может пропасть без участия пользователя: канал
+ * 1.3.0 удалён при обновлении, приложение остановили, показать не удалось. Тогда предупреждение показывается снова.
+ * Не показывается снова только то, что пользователь смахнул сам ([dismissed]) — до зарядки или падения на 10 %.
  */
 object WatchAlert {
     const val REPEAT_STEP = 10
 
-    fun decide(level: Int, charging: Boolean, s: WatchAlertSettings, alertedAt: Int?): AlertDecision = when {
-        !s.enabled || charging || level >= s.threshold -> AlertDecision(notify = false, cancel = alertedAt != null, alertedAt = null)
-        alertedAt == null -> AlertDecision(notify = true, cancel = false, alertedAt = level)
-        s.repeat && level <= alertedAt - REPEAT_STEP -> AlertDecision(notify = true, cancel = false, alertedAt = level)
-        else -> AlertDecision(notify = false, cancel = false, alertedAt = alertedAt)
+    fun decide(
+        level: Int,
+        charging: Boolean,
+        s: WatchAlertSettings,
+        alertedAt: Int?,
+        visible: Boolean = alertedAt != null,
+        dismissed: Boolean = false,
+    ): AlertDecision = when {
+        !s.enabled -> AlertDecision(false, alertedAt != null || visible, null, reason = "предупреждение выключено")
+        charging -> AlertDecision(false, alertedAt != null || visible, null, reason = "часы на зарядке")
+        level >= s.threshold -> AlertDecision(false, alertedAt != null || visible, null, reason = "заряд не ниже порога ${s.threshold} %")
+        alertedAt == null -> AlertDecision(true, false, level, reason = "заряд стал ниже порога ${s.threshold} %")
+        s.repeat && level <= alertedAt - REPEAT_STEP -> AlertDecision(true, false, level, reason = "заряд упал ещё на $REPEAT_STEP %")
+        !visible && !dismissed -> AlertDecision(true, false, alertedAt, reason = "уведомления нет в шторке, хотя его не смахивали — показываю снова")
+        dismissed -> AlertDecision(false, false, alertedAt, dismissed = true,
+            reason = "смахнуто — снова при падении на $REPEAT_STEP % или после зарядки")
+        else -> AlertDecision(false, false, alertedAt, reason = "уже показано")
     }
 
     /**

@@ -146,14 +146,52 @@ class WatchPinTest {
         }
     }
 
-    @Test fun serviceChannelByStatusSetting() {
-        assertEquals(io.github.maximiliandelesion.healthbridge.work.HbNotify.CH_SERVICE,
-            io.github.maximiliandelesion.healthbridge.work.HbNotify.serviceChannel(true))
-        assertEquals(io.github.maximiliandelesion.healthbridge.work.HbNotify.CH_SERVICE_QUIET,
-            io.github.maximiliandelesion.healthbridge.work.HbNotify.serviceChannel(false))
+    @Test fun watchAlertHasOwnChannelAndGroup() {
         // Предупреждение о заряде — в своём канале и своей группе, не в канале и группе службы.
         val n = io.github.maximiliandelesion.healthbridge.work.HbNotify
-        assertTrue(n.CH_WATCH != n.CH_SERVICE && n.CH_WATCH != n.CH_SERVICE_QUIET)
+        assertTrue(n.CH_WATCH != n.CH_SERVICE)
         assertTrue(n.GROUP_WATCH != n.GROUP_SERVICE)
+    }
+}
+
+/** 1.3.2: решение учитывает, есть ли уведомление в шторке на самом деле, и что смахнул пользователь. */
+class WatchAlertVisibleTest {
+    private val on = WatchAlertSettings(enabled = true, threshold = 20, repeat = true)
+
+    @Test fun lostNotificationIsShownAgain() {
+        // Отметка «уже предупредили» осталась (17), а уведомления в шторке нет и его не смахивали:
+        // канал 1.3.0 удалён при обновлении, приложение остановили, показать не удалось.
+        val d = WatchAlert.decide(16, false, on, alertedAt = 17, visible = false, dismissed = false)
+        assertTrue(d.notify)
+        assertEquals(17, d.alertedAt)
+    }
+
+    @Test fun visibleNotificationIsNotDuplicated() {
+        val d = WatchAlert.decide(16, false, on, alertedAt = 17, visible = true, dismissed = false)
+        assertFalse(d.notify); assertFalse(d.cancel)
+    }
+
+    @Test fun dismissedStaysHiddenUntilTenPercentOrCharging() {
+        val d = WatchAlert.decide(15, false, on, alertedAt = 17, visible = false, dismissed = true)
+        assertFalse(d.notify); assertTrue(d.dismissed)
+        val drop = WatchAlert.decide(7, false, on, alertedAt = 17, visible = false, dismissed = true)
+        assertTrue(drop.notify); assertFalse(drop.dismissed)
+        val charge = WatchAlert.decide(7, true, on, alertedAt = 17, visible = false, dismissed = true)
+        assertFalse(charge.notify); assertFalse(charge.dismissed); assertNull(charge.alertedAt)
+    }
+
+    @Test fun everyBranchHasReason() {
+        val cases = listOf(
+            WatchAlert.decide(10, false, on.copy(enabled = false), null),
+            WatchAlert.decide(10, true, on, null),
+            WatchAlert.decide(30, false, on, null),
+            WatchAlert.decide(10, false, on, null),
+            WatchAlert.decide(5, false, on, 17),
+            WatchAlert.decide(15, false, on, 17, visible = false),
+            WatchAlert.decide(15, false, on, 17, visible = false, dismissed = true),
+            WatchAlert.decide(15, false, on, 17, visible = true),
+        )
+        cases.forEach { assertTrue(it.reason.isNotBlank()) }
+        assertEquals(cases.size, cases.map { it.reason }.toSet().size)
     }
 }

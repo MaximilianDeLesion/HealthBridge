@@ -83,7 +83,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() {
         _state.value = load()
         viewModelScope.launch(Dispatchers.IO) {
-            WatchBattery.pull(getApplication<Application>())
+            // Заряд из Data Layer проверяется в onReading; нет его — проверить предупреждение по сохранённому (1.3.2).
+            if (!WatchBattery.pull(getApplication<Application>())) WatchBattery.recheck(getApplication<Application>(), "открытие приложения")
             WatchBattery.pushConfig(getApplication<Application>())
             _state.value = load()
         }

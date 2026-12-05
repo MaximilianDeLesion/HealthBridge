@@ -37,17 +37,35 @@ object WatchBattery {
     /** Меняется при каждом новом заряде или настройке: экран перечитывает [WatchStore]. */
     val updates: StateFlow<Int> get() = _updates
 
-    /** Новый заряд с часов. Старый или повтор (тот же момент чтения) пропускается. */
-    fun onReading(context: Context, r: WatchReading) {
+    /**
+     * Заряд с часов. Новый — сохраняется; старый или повтор (тот же момент чтения, например при открытии приложения)
+     * не сохраняется, но предупреждение всё равно проверяется заново по последнему заряду (1.3.2).
+     */
+    fun onReading(context: Context, r: WatchReading, source: String = "часы") {
+        val fresh: Boolean
         synchronized(lock) {
             val store = WatchStore(context)
             val prev = store.last
-            if (prev != null && r.atMs <= prev.atMs) return
-            store.last = r
-            store.addPoint(WatchPoint(r.atMs, r.level, r.receivedAtMs))
-            applyAlert(context, store, r)
+            fresh = prev == null || r.atMs > prev.atMs
+            if (fresh) {
+                store.last = r
+                store.addPoint(WatchPoint(r.atMs, r.level, r.receivedAtMs))
+                BgLog.of(context).add(SRC, "заряд ${r.level} %" + (if (r.charging) ", на зарядке" else "") + (r.reason?.let { " ($it)" } ?: "") + ", $source")
+            }
+            store.last?.let { applyAlert(context, store, it, if (fresh) source else "$source, повтор") }
         }
-        BgLog.of(context).add(SRC, "заряд ${r.level} %" + (if (r.charging) ", на зарядке" else "") + (r.reason?.let { " ($it)" } ?: ""))
+        if (fresh) _updates.value++
+    }
+
+    /**
+     * Проверить предупреждение по последнему заряду без нового значения: открытие приложения, перезагрузка, обновление
+     * приложения (1.3.2). Так уведомление, пропавшее не по воле пользователя, появляется снова.
+     */
+    fun recheck(context: Context, source: String) {
+        synchronized(lock) {
+            val store = WatchStore(context)
+            store.last?.let { applyAlert(context, store, it, source) }
+        }
         _updates.value++
     }
 
@@ -57,32 +75,50 @@ object WatchBattery {
             val store = WatchStore(context)
             val pinnedBefore = store.settings.pinned
             store.settings = s
-            val notified = store.last?.let { applyAlert(context, store, it) } ?: run { if (!s.enabled) store.alertedAt = null; false }
-            // Закрепление включили или выключили при действующем предупреждении — перевыставить его тихо, с новым видом.
-            if (!notified && pinnedBefore != s.pinned && store.alertedAt != null) {
-                val r = store.last
-                if (r != null && !r.charging && r.level < s.threshold) WatchNotifier.show(context, r, s.threshold, s.pinned, silent = true)
+            val r = store.last
+            if (r == null) {
+                if (!s.enabled) store.alertedAt = null
+                BgLog.of(context).add(SRC, "настройки: заряда с часов ещё нет — проверять нечего")
+            } else {
+                val notified = applyAlert(context, store, r, "настройки")
+                // Закрепление включили или выключили при действующем предупреждении — перевыставить его тихо, с новым видом.
+                if (!notified && pinnedBefore != s.pinned && store.alertedAt != null && WatchNotifier.isVisible(context)) {
+                    WatchNotifier.show(context, r, s.threshold, s.pinned, silent = true)
+                    BgLog.of(context).add(SRC, "уведомление перевыставлено: " + if (s.pinned) "закреплено" else "не закреплено")
+                }
             }
         }
         pushConfig(context)
         _updates.value++
     }
 
-    /** true — уведомление показано (или обновлено) сейчас. */
-    private fun applyAlert(context: Context, store: WatchStore, r: WatchReading): Boolean {
+    /**
+     * Решение по последнему заряду и запись в журнал каждой ветки «показать / не показывать» с причиной.
+     * true — уведомление показано сейчас.
+     */
+    private fun applyAlert(context: Context, store: WatchStore, r: WatchReading, source: String): Boolean {
         val s = store.settings
-        val d = WatchAlert.decide(r.level, r.charging, s, store.alertedAt)
+        val visible = WatchNotifier.isVisible(context)
+        val d = WatchAlert.decide(r.level, r.charging, s, store.alertedAt, visible, store.dismissed)
         store.alertedAt = d.alertedAt
+        store.dismissed = d.dismissed
+        val log = BgLog.of(context)
         if (d.cancel) WatchNotifier.cancel(context)
         if (d.notify) {
             val shown = WatchNotifier.show(context, r, s.threshold, s.pinned, silent = false)
-            BgLog.of(context).add(SRC, if (shown) "уведомление: заряд ниже ${s.threshold} %" else "уведомление не показано: уведомления выключены",
+            log.add(SRC, if (shown) "уведомление показано ($source): ${d.reason}; заряд ${r.level} %"
+                else "уведомление НЕ показано ($source): уведомления приложению запрещены — ${d.reason}",
                 if (shown) BgLog.Level.I else BgLog.Level.W)
+            return shown
         }
-        return d.notify
+        log.add(SRC, "уведомление не нужно ($source): ${d.reason}" + (if (d.cancel) ", убрано" else "") + "; заряд ${r.level} %")
+        return false
     }
 
-    /** Уведомление смахнули. Закреплено и заряд всё ещё ниже порога — показать снова, без звука. */
+    /**
+     * Уведомление смахнули. Закреплено и заряд всё ещё ниже порога — показать снова, без звука. Иначе — отметка
+     * «смахнуто»: снова не показывать до зарядки или падения на 10 %.
+     */
     fun onDismissed(context: Context) {
         synchronized(lock) {
             val store = WatchStore(context)
@@ -90,9 +126,13 @@ object WatchBattery {
             val r = store.last
             if (WatchAlert.shouldRepost(s, store.alertedAt, r) && r != null) {
                 WatchNotifier.show(context, r, s.threshold, pinned = true, silent = true)
-                BgLog.of(context).add(SRC, "уведомление закреплено — показано снова")
+                BgLog.of(context).add(SRC, "уведомление смахнули, оно закреплено — показано снова")
+            } else {
+                store.dismissed = true
+                BgLog.of(context).add(SRC, "уведомление смахнули — снова при падении на ${WatchAlert.REPEAT_STEP} % или после зарядки")
             }
         }
+        _updates.value++
     }
 
     /** Порог — на часы (DataItem; тот же порог повторно — не изменение, часы не будятся). */
@@ -106,17 +146,19 @@ object WatchBattery {
 
     /**
      * Забрать последний заряд из Data Layer (если служба-слушатель его пропустила, например приложение было
-     * остановлено). Блокирующая — не из главного потока. Возвращает false, если Data Layer недоступен.
+     * остановлено). Блокирующая — не из главного потока. Возвращает false, если Data Layer недоступен или заряда
+     * там нет (тогда предупреждение проверяет [recheck]).
      */
     fun pull(context: Context): Boolean = runCatching {
         val uri = Uri.Builder().scheme(PutDataRequest.WEAR_URI_SCHEME).path(WatchLink.PATH_BATTERY).build()
         val items = Tasks.await(Wearable.getDataClient(context).getDataItems(uri), 15, TimeUnit.SECONDS)
         try {
-            items.mapNotNull { parse(it, System.currentTimeMillis()) }.maxByOrNull { it.atMs }?.let { onReading(context, it) }
+            val r = items.mapNotNull { parse(it, System.currentTimeMillis()) }.maxByOrNull { it.atMs }
+            r?.let { onReading(context, it, "открытие приложения") }
+            r != null
         } finally {
             items.release()
         }
-        true
     }.getOrDefault(false)
 
     fun parse(item: DataItem, receivedAtMs: Long): WatchReading? {
@@ -134,7 +176,7 @@ class WatchListenerService : WearableListenerService() {
     override fun onDataChanged(events: DataEventBuffer) {
         val now = System.currentTimeMillis()
         val readings = events.filter { it.type == DataEvent.TYPE_CHANGED }.mapNotNull { WatchBattery.parse(it.dataItem, now) }
-        readings.maxByOrNull { it.atMs }?.let { WatchBattery.onReading(applicationContext, it) }
+        readings.maxByOrNull { it.atMs }?.let { WatchBattery.onReading(applicationContext, it, "часы") }
     }
 }
 
@@ -165,7 +207,7 @@ object WatchNotifier {
         val open = PendingIntent.getActivity(context, 1, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = NotificationCompat.Builder(context, HbNotify.CH_WATCH)
             .setSmallIcon(R.drawable.ic_stat_watch_battery)
-            .setLargeIcon(ContextCompat.getDrawable(context, R.drawable.ic_watch_battery_large)?.toBitmap(192, 192))
+            .setLargeIcon(runCatching { ContextCompat.getDrawable(context, R.drawable.ic_watch_battery_large)?.toBitmap(192, 192) }.getOrNull())
             .setColor(0xFFC4283A.toInt())
             .setContentTitle("Часы: заряд ${r.level} %")
             .setContentText("Ниже порога $threshold %. Поставьте часы на зарядку.")
@@ -178,12 +220,10 @@ object WatchNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setGroup(HbNotify.GROUP_WATCH)
-        if (pinned) {
-            val again = PendingIntent.getBroadcast(
-                context, 2, Intent(context, WatchAlertDismissReceiver::class.java), PendingIntent.FLAG_IMMUTABLE,
-            )
-            b.setDeleteIntent(again)
-        }
+        // Смахнули: закреплённое — показать снова; незакреплённое — запомнить, что смахнул пользователь (1.3.2).
+        b.setDeleteIntent(PendingIntent.getBroadcast(
+            context, 2, Intent(context, WatchAlertDismissReceiver::class.java), PendingIntent.FLAG_IMMUTABLE,
+        ))
         return try {
             nm.notify(ID, b.build())
             true
@@ -193,4 +233,9 @@ object WatchNotifier {
     }
 
     fun cancel(context: Context) = NotificationManagerCompat.from(context).cancel(ID)
+
+    /** Есть ли предупреждение в шторке сейчас (его могли убрать система, обновление канала или остановка приложения). */
+    fun isVisible(context: Context): Boolean = runCatching {
+        context.getSystemService(android.app.NotificationManager::class.java).activeNotifications.any { it.id == ID }
+    }.getOrDefault(false)
 }

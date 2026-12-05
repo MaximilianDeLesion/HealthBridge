@@ -171,6 +171,9 @@ class BootReceiver : BroadcastReceiver() {
         }
         BgLog.of(context).add(what, "расписание и слушатель Wi-Fi заново")
         SyncScheduler.ensure(context, what)
+        // 1.3.2: перезагрузка и обновление убирают уведомления (обновление 1.3.0 → 1.3.1 удалило канал предупреждения),
+        // а отметка «уже предупредили» остаётся — проверить заряд часов заново.
+        io.github.maximiliandelesion.healthbridge.watch.WatchBattery.recheck(context.applicationContext, what)
     }
 }
 
