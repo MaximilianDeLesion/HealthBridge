@@ -134,6 +134,9 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp app/build/outputs/apk/release/healthbridge-release.apk \
              "$GITHUB_WORKSPACE/dist/healthbridge-${{ needs.check.outputs.version }}.apk"
+          # S8: приложение для часов, подписано тем же ключом (Data Layer требует одну подпись у часов и телефона).
+          cp wear/build/outputs/apk/release/healthbridge-wear-release.apk \
+             "$GITHUB_WORKSPACE/dist/healthbridge-wear-${{ needs.check.outputs.version }}.apk"
 
       - uses: actions/upload-artifact@v7
         with:

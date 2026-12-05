@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HealthBridge"
-include(":app")
+include(":app", ":wear")

@@ -45,10 +45,21 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # S8: приложение для часов (Wear OS). assembleDebug выше собирает и его.
+      - name: Upload watch APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: healthbridge-wear-debug-apk
+          path: android/wear/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: unit-test-reports
-          path: android/app/build/reports/tests/
+          path: |
+            android/app/build/reports/tests/
+            android/wear/build/reports/tests/
           if-no-files-found: ignore

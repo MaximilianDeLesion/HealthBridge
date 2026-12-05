@@ -12,6 +12,7 @@ gson = "2.13.2"
 coroutines = "1.10.2"
 work = "2.12.0"
 codeScanner = "16.1.0"
+playServicesWearable = "20.0.1"
 robolectric = "4.18.1"
 roborazzi = "1.81.0"
 
@@ -32,6 +33,7 @@ gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kotlin-parcelize-runtime = { group = "org.jetbrains.kotlin", name = "kotlin-parcelize-runtime", version.ref = "kotlin" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "codeScanner" }
+play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }

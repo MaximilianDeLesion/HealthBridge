@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HealthBridge</string>
+    <string name="watch_title">Заряд часов</string>
+    <string name="send_now">Отправить сейчас</string>
+</resources>
