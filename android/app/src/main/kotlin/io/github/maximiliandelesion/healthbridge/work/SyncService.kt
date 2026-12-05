@@ -1,7 +1,6 @@
 package io.github.maximiliandelesion.healthbridge.work
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -188,29 +187,25 @@ class SyncService : Service() {
     }
 
     private fun notification(text: String): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            // Каждый раз: у уже созданного канала так обновится имя (было «Связь с ПК», а бывает и сервер).
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Фоновая отправка", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Пока уведомление есть, HealthBridge отправляет данные, как только появляется подходящая сеть"
-                setShowBadge(false)
-            })
-        }
+        // Каждый раз: у уже созданных каналов так обновятся имена. Канал — по настройке «Показывать статус подключения»
+        // (1.3.1): выключено — свёрнутый канал IMPORTANCE_MIN; служба работает так же.
+        HbNotify.ensureChannels(this)
+        val shown = SyncStore(this).statusNotificationShown
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, CHANNEL)
+        return NotificationCompat.Builder(this, HbNotify.serviceChannel(shown))
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(if (mode == ConnMode.SERVER) "HealthBridge: связь с сервером" else "HealthBridge: связь с ПК")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(if (shown) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
+            .setGroup(HbNotify.GROUP_SERVICE) // своя группа: предупреждение о заряде часов — отдельным уведомлением
             .build()
     }
 
     companion object {
         private const val SRC = "служба"
-        private const val CHANNEL = "connection"
         private const val NOTIFICATION_ID = 18
         private val RETRY_PAUSES = longArrayOf(0, 60_000, 180_000)
 

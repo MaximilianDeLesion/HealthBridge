@@ -77,6 +77,8 @@ data class SyncUiState(
     val nextCheckAt: String? = null,
     /** «Синхронизировать в фоне надёжно» (служба переднего плана) и работает ли она сейчас. */
     val reliableEnabled: Boolean = true,
+    /** 1.3.1: уведомление службы в обычном виде (false — свёрнуто). */
+    val statusNotification: Boolean = true,
     val serviceRunning: Boolean = false,
     /** Размер очереди на телефоне, байт (предупреждение при 80 % от предела). */
     val pendingBytes: Long = 0,
@@ -144,6 +146,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
                 localNetworkOk = lan,
                 wifiEventAt = store.wifiEventAt?.let(::fmt),
                 reliableEnabled = store.reliableEnabled,
+                statusNotification = store.statusNotificationShown,
                 serviceRunning = io.github.maximiliandelesion.healthbridge.work.SyncService.running,
             )
         }
@@ -181,6 +184,13 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.delay(500) // служба отмечается работающей в onCreate
             refreshAuto()
         }
+    }
+
+    /** «Показывать статус подключения»: уведомление службы перевыставляется в нужном канале сразу. */
+    fun setStatusNotification(shown: Boolean) {
+        store.statusNotificationShown = shown
+        _state.update { it.copy(statusNotification = shown) }
+        io.github.maximiliandelesion.healthbridge.work.SyncService.refresh()
     }
 
     fun onSendAttempts(v: String) {

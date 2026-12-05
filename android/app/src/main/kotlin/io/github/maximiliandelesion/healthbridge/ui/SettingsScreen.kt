@@ -143,6 +143,7 @@ private fun SettingsGroups(m: AppModel, onOpenSources: (() -> Unit)?, onOpenConn
         )
     }
     WatchSettings(m.watch, m.watchActions)
+    NotificationSettings(m)
     SectionLabel("О приложении")
     HbListCard {
         m.catalog.device?.let { d ->
@@ -467,4 +468,34 @@ private fun CatalogCard(m: AppModel) {
         HbButton("Отчёт каталога", a.onCopyReport, icon = Sym.ContentCopy, kind = BtnKind.OUTLINE, small = true, enabled = !st.scanning && st.device != null)
     }
     Note("В отчёте нет значений здоровья: только модель устройства, версии, статусы типов, число записей и даты.")
+}
+
+/**
+ * 1.3.1: уведомление службы «связь с сервером / ПК». Убрать его совсем приложение не может (так Android показывает, что
+ * служба работает), поэтому: свернуть (канал с минимальной важностью) или выключить этот канал в настройках Android.
+ */
+@Composable
+private fun NotificationSettings(m: AppModel) {
+    val s = m.sync
+    val where = if (s.isServer) "сервером" else "ПК"
+    SectionLabel("Уведомления")
+    HbListCard {
+        HbRow(
+            "Статус подключения в шторке",
+            if (s.statusNotification) "Уведомление «HealthBridge: связь с $where» в обычном виде"
+            else "Свёрнуто: внизу шторки, без значка в строке состояния. Служба работает так же",
+            leading = { HbBadge(Sym.Notifications, Hb.colors.acc) },
+            trailing = { HbSwitch(s.statusNotification, m.syncActions.onStatusNotification) },
+        )
+        if (!s.statusNotification) {
+            RowDivider()
+            HbRow(
+                "Скрыть полностью",
+                "Откроются настройки Android: выключите канал «Фоновая отправка (свёрнуто)». Служба продолжит работать, " +
+                    "уведомление о заряде часов — отдельное и останется",
+                leading = { HbBadge(Sym.Settings, Grey) }, onClick = m.syncActions.onStatusChannelSettings,
+                trailing = { Icon(Sym.OpenInNew, null, tint = Hb.colors.mute) },
+            )
+        }
+    }
 }

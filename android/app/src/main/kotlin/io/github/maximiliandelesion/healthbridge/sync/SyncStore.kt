@@ -165,6 +165,11 @@ class SyncStore(context: Context, private val cipher: TokenCipher = KeystoreCiph
         get() = p.getBoolean("auto.reliable", true)
         set(v) = p.edit().putBoolean("auto.reliable", v).apply()
 
+    /** 1.3.1: «Показывать статус подключения» — выключено: уведомление службы свёрнуто (канал IMPORTANCE_MIN). */
+    var statusNotificationShown: Boolean
+        get() = p.getBoolean("notif.status", true)
+        set(v) = p.edit().putBoolean("notif.status", v).apply()
+
     /** Разрешение на уведомления уже спрашивали (один раз). */
     var notificationsAsked: Boolean
         get() = p.getBoolean("notif.asked", false)

@@ -45,6 +45,9 @@ class SyncActions(
     val onCellular: (Boolean) -> Unit = {},
     val onConfirmSwitch: () -> Unit = {},
     val onCancelSwitch: () -> Unit = {},
+    /** 1.3.1: показывать статус подключения в шторке; открыть системные настройки канала службы. */
+    val onStatusNotification: (Boolean) -> Unit = {},
+    val onStatusChannelSettings: () -> Unit = {},
 )
 
 class DebugActions(
