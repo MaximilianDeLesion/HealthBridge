@@ -121,6 +121,8 @@ class SyncEngine(
     private val trace: SyncTrace = SyncTrace("sync", System.currentTimeMillis()),
     /** Пробный прогон: первые записи пакета для просмотра по явному действию (D-4). Только в памяти. */
     private val preview: MutableList<String>? = null,
+    /** S8: история заряда часов (ряд `watch_battery`); null — не отправлять. */
+    private val watch: io.github.maximiliandelesion.healthbridge.watch.WatchStore? = null,
 ) {
     /** Активное подключение — сервер на VPS (тексты остановок «сервер», а не «ПК»). */
     private val server = store.mode == ConnMode.SERVER
@@ -177,7 +179,7 @@ class SyncEngine(
         val hcSteps = hc != null && hcGranted.contains(androidx.health.connect.client.permission.HealthPermission.getReadPermission(androidx.health.connect.client.records.StepsRecord::class))
 
         val sdkOrder = SDK_ORDER.filter { it in sdkKinds }
-        val total = sdkOrder.size + hcSpecs.size + (if (hcSteps) 1 else 0)
+        var total = sdkOrder.size + hcSpecs.size + (if (hcSteps) 1 else 0)
         var done = 0
         val outcomes = ArrayList<TypeOutcome>()
 
@@ -199,6 +201,10 @@ class SyncEngine(
         } catch (e: Exception) {
             null // не ответил — узнаем по ответу на пакет
         }
+
+        // S8: заряд часов — только приёмнику, который знает источник hb_watch (иначе он отклонил бы точки).
+        val sendWatch = watch != null && features != null && FEATURE_WATCH in features
+        if (sendWatch) total++
 
         // Сначала — то, что осталось в очереди с прошлых попыток (A-17).
         val sums = HashMap<String, Sums>()
@@ -337,6 +343,15 @@ class SyncEngine(
                     hc.stepsDaily(fromDay, SdkKind.STEPS in sdkKinds, c)
                     TypeOutcome(key, "Health Connect: Steps (по дням)", full = last == null)
                 }
+            }
+        }
+        if (sendWatch && watch != null) {
+            // Отметка — момент прихода точки на телефон: точка, пришедшая во время отправки, уйдёт в следующий раз.
+            val key = WATCH_KEY
+            val last = store.lastSync(key)
+            step(key, "Заряд часов") { c ->
+                collectWatch(watch.points, last?.toEpochMilli(), c)
+                TypeOutcome(key, "Заряд часов", full = last == null)
             }
         }
         onProgress(SyncProgress(total, total, null))
@@ -512,6 +527,18 @@ class SyncEngine(
         const val STOP_PIN = "Отпечаток сертификата ПК изменился — сопрягите заново; пакеты ждут в очереди."
         const val FEATURE_DELETED = "deleted"
         const val FEATURE_PRESENT = "present"
+        /** S8: приёмник принимает источник `hb_watch` (docs/PROTOCOL.md, «Заряд часов»). */
+        const val FEATURE_WATCH = "watch_battery"
+        const val WATCH_KEY = "hb_watch.WATCH_BATTERY"
+        const val WATCH_TYPE = "watch_battery"
+        const val WATCH_SOURCE = "hb_watch"
+
+        /** Точки заряда часов, пришедшие на телефон после [sinceMs], — в ряд `watch_battery` (docs/PROTOCOL.md). */
+        fun collectWatch(points: List<io.github.maximiliandelesion.healthbridge.watch.WatchPoint>, sinceMs: Long?, c: Collected) {
+            points.filter { sinceMs == null || it.receivedAtMs > sinceMs }.forEach {
+                c.point(WATCH_TYPE, WATCH_SOURCE, null, "pct", Iso.of(Instant.ofEpochMilli(it.atMs)), it.level)
+            }
+        }
         const val OUTDATED_TEXT = "Приёмник на ПК устарел — перезапустите его (healthbridge receiver из обновлённой папки pc). " +
             "Удаления и сверка не отправлены и уйдут при следующей синхронизации."
         const val MAX_DELETED = 5000

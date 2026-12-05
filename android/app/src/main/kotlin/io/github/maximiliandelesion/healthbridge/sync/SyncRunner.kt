@@ -75,7 +75,8 @@ object SyncRunner {
             }
             val hc = if (HealthConnectClient.getSdkStatus(app) == HealthConnectClient.SDK_AVAILABLE) HealthConnectClient.getOrCreate(app) else null
             val preview = if (dryRun) ArrayList<String>() else null
-            val report = SyncEngine(store, SamsungSdkSource.create(app), hc, outbox, trace, preview)
+            val report = SyncEngine(store, SamsungSdkSource.create(app), hc, outbox, trace, preview,
+                io.github.maximiliandelesion.healthbridge.watch.WatchStore(app))
                 .run(dryRun, forceReconcile, onProgress, pcReachable = reachable)
             if (preview != null) DiagStore.lastPreview = preview
             val current = store.endpoint

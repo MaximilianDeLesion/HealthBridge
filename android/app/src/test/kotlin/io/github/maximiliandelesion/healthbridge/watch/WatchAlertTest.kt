@@ -84,3 +84,26 @@ class WatchAlertTest {
         assertEquals(listOf(WatchPoint(1, 2, 3)), WatchStore.decode("1,2,3;bad;4,x,5"))
     }
 }
+
+/** S8: ряд `watch_battery` для ПК (docs/PROTOCOL.md, «Заряд часов»). */
+class WatchSeriesTest {
+    @Test fun onlyNewPointsGoToSeries() {
+        val pts = listOf(WatchPoint(1_000L, 80, 1_500L), WatchPoint(2_000L, 75, 2_100L), WatchPoint(3_000L, 70, 3_100L))
+        val c = io.github.maximiliandelesion.healthbridge.sync.Collected()
+        io.github.maximiliandelesion.healthbridge.sync.SyncEngine.collectWatch(pts, 2_100L, c)
+        val s = c.series().single()
+        assertEquals("watch_battery", s.type)
+        assertEquals("hb_watch", s.source)
+        assertEquals("pct", s.unit)
+        assertNull(s.ref)
+        assertEquals(1, s.points.size)
+        assertEquals("70", s.points[0][1].toString())
+
+        val all = io.github.maximiliandelesion.healthbridge.sync.Collected()
+        io.github.maximiliandelesion.healthbridge.sync.SyncEngine.collectWatch(pts, null, all)
+        assertEquals(3, all.pointCount)
+        val none = io.github.maximiliandelesion.healthbridge.sync.Collected()
+        io.github.maximiliandelesion.healthbridge.sync.SyncEngine.collectWatch(pts, 9_999L, none)
+        assertTrue(none.isEmpty)
+    }
+}

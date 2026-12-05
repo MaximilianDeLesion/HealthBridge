@@ -15,6 +15,7 @@ object DataStyles {
     val steps get() = DataStyle(Sym.Footprint, Color(0xFF16A05A))
     val activity get() = DataStyle(Sym.LocalFireDepartment, Color(0xFFD2501C))
     val energy get() = DataStyle(Sym.Bolt, Color(0xFFB38600))
+    val watch get() = DataStyle(Sym.Watch, Color(0xFF12804A))
     val temperature get() = DataStyle(Sym.Thermometer, Color(0xFFE08600))
     val body get() = DataStyle(Sym.AccessibilityNew, Color(0xFF9150D8))
     val water get() = DataStyle(Sym.WaterDrop, Color(0xFF2B7FF0))
@@ -44,6 +45,7 @@ object DataStyles {
             "NUTRITION" -> nutrition
             "BLOOD_PRESSURE" -> pressure
             "BLOOD_GLUCOSE" -> glucose
+            "WATCH_BATTERY" -> watch
             else -> forHcId(k)
         }
     }
