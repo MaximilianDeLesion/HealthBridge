@@ -255,7 +255,7 @@ object Demo {
         val pc = PcLink("192.168.1.20", 8765, FP, "DEMO-PC", "demo")
         val sync = if (paired) SyncUiState(
             sdkIncluded = true, mode = ConnMode.SERVER, paired = pc,
-            server = ServerLink(SRV, "DEMO-VPS", "demo"), days = "30", statusNotification = false,
+            server = ServerLink(SRV, "DEMO-VPS", "demo"), days = "30",
             autoStatus = "15.01 14:32 (служба, сеть) — отправлено записей и точек: 1828", wifiEventAt = "15.01 13:58", nextCheckAt = "15.01 14:47",
             serviceRunning = true, summary = "Синхронизация, 2030-01-15 14:32",
         ) else SyncUiState(

@@ -471,8 +471,10 @@ private fun CatalogCard(m: AppModel) {
 }
 
 /**
- * 1.3.1: уведомление службы «связь с сервером / ПК». Убрать его совсем приложение не может (так Android показывает, что
- * служба работает), поэтому: свернуть (канал с минимальной важностью) или выключить этот канал в настройках Android.
+ * 1.3.2: постоянное уведомление «HealthBridge: связь с сервером / ПК». Это уведомление службы переднего плана: без
+ * него Android службу не держит, а без службы One UI убивает слушатель сети закрытого приложения. Поэтому выключить
+ * уведомление = выключить службу («Надёжно в фоне»); отправка остаётся по расписанию WorkManager и событию «сеть
+ * появилась», но система может откладывать их. Предупреждение о заряде часов от службы не зависит.
  */
 @Composable
 private fun NotificationSettings(m: AppModel) {
@@ -481,21 +483,21 @@ private fun NotificationSettings(m: AppModel) {
     SectionLabel("Уведомления")
     HbListCard {
         HbRow(
-            "Статус подключения в шторке",
-            if (s.statusNotification) "Уведомление «HealthBridge: связь с $where» в обычном виде"
-            else "Свёрнуто: внизу шторки, без значка в строке состояния. Служба работает так же",
+            "Постоянное уведомление о подключении",
+            when {
+                !s.autoEnabled -> "Автоматическая отправка выключена — уведомления нет"
+                s.reliableEnabled -> "«HealthBridge: связь с $where» и время отправки. Пока оно есть, служба отправляет данные сразу, как появится сеть"
+                else -> "Выключено: службы и уведомления нет. Данные уходят по расписанию раз в 15 минут и при появлении сети, " +
+                    "но One UI может откладывать это, пока телефоном не пользуются, — на час и дольше"
+            },
             leading = { HbBadge(Sym.Notifications, Hb.colors.acc) },
-            trailing = { HbSwitch(s.statusNotification, m.syncActions.onStatusNotification) },
+            trailing = { HbSwitch(s.reliableEnabled, m.syncActions.onReliable, enabled = s.autoEnabled) },
         )
-        if (!s.statusNotification) {
-            RowDivider()
-            HbRow(
-                "Скрыть полностью",
-                "Откроются настройки Android: выключите канал «Фоновая отправка (свёрнуто)». Служба продолжит работать, " +
-                    "уведомление о заряде часов — отдельное и останется",
-                leading = { HbBadge(Sym.Settings, Grey) }, onClick = m.syncActions.onStatusChannelSettings,
-                trailing = { Icon(Sym.OpenInNew, null, tint = Hb.colors.mute) },
-            )
-        }
+        RowDivider()
+        HbRow(
+            "Предупреждение о заряде часов",
+            "Отдельное уведомление, приходит и без постоянного уведомления — настройки в разделе «Часы»",
+            leading = { HbBadge(Sym.Watch, Hb.colors.ok) },
+        )
     }
 }

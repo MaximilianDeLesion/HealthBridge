@@ -116,13 +116,6 @@ class MainActivity : ComponentActivity() {
             onCellular = { syncViewModel.setCellular(it) },
             onConfirmSwitch = { syncViewModel.confirmSwitch(); debugViewModel.refresh() },
             onCancelSwitch = { syncViewModel.cancelSwitch() },
-            onStatusNotification = { syncViewModel.setStatusNotification(it) },
-            onStatusChannelSettings = {
-                io.github.maximiliandelesion.healthbridge.work.HbNotify.ensureChannels(this)
-                val ch = io.github.maximiliandelesion.healthbridge.work.HbNotify.serviceChannel(syncViewModel.state.value.statusNotification)
-                runCatching { startActivity(io.github.maximiliandelesion.healthbridge.work.HbNotify.channelSettings(this, ch)) }
-                    .onFailure { openAppSettings() }
-            },
         )
         syncViewModel.onRunFinished = { debugViewModel.refresh() }
         val debugActions = DebugActions(

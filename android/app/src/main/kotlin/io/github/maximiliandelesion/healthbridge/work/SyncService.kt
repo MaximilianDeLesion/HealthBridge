@@ -187,19 +187,18 @@ class SyncService : Service() {
     }
 
     private fun notification(text: String): Notification {
-        // Каждый раз: у уже созданных каналов так обновятся имена. Канал — по настройке «Показывать статус подключения»
-        // (1.3.1): выключено — свёрнутый канал IMPORTANCE_MIN; служба работает так же.
+        // Каждый раз: у уже созданных каналов так обновятся имена. Убрать уведомление — выключить службу
+        // («Постоянное уведомление о подключении», 1.3.2): у службы переднего плана оно обязательно.
         HbNotify.ensureChannels(this)
-        val shown = SyncStore(this).statusNotificationShown
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, HbNotify.serviceChannel(shown))
+        return NotificationCompat.Builder(this, HbNotify.CH_SERVICE)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(if (mode == ConnMode.SERVER) "HealthBridge: связь с сервером" else "HealthBridge: связь с ПК")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(if (shown) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setGroup(HbNotify.GROUP_SERVICE) // своя группа: предупреждение о заряде часов — отдельным уведомлением
             .build()
     }
