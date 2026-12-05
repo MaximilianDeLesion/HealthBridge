@@ -36,12 +36,16 @@ import io.github.maximiliandelesion.healthbridge.ui.SdkProbeViewModel
 import io.github.maximiliandelesion.healthbridge.ui.SyncActions
 import io.github.maximiliandelesion.healthbridge.ui.SyncViewModel
 import io.github.maximiliandelesion.healthbridge.ui.clipboardReport
+import io.github.maximiliandelesion.healthbridge.ui.WatchActions
+import io.github.maximiliandelesion.healthbridge.ui.WatchViewModel
+import io.github.maximiliandelesion.healthbridge.watch.WatchStore
 
 class MainActivity : ComponentActivity() {
     private val viewModel: CatalogViewModel by viewModels()
     private val sdkViewModel: SdkProbeViewModel by viewModels()
     private val syncViewModel: SyncViewModel by viewModels()
     private val debugViewModel: DebugViewModel by viewModels()
+    private val watchViewModel: WatchViewModel by viewModels()
 
     // D-2: журнал в файл одним действием (система спрашивает только, куда сохранить).
     private val saveLogLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -128,13 +132,26 @@ class MainActivity : ComponentActivity() {
             onClearLog = debugViewModel::clearLog,
             onTogglePreview = debugViewModel::togglePreview,
         )
+        val watchActions = WatchActions(
+            onAlert = { on ->
+                watchViewModel.set(watchViewModel.state.value.settings.copy(enabled = on))
+                if (on) askNotifications(force = true, forWatch = true)
+            },
+            onThreshold = { t -> watchViewModel.set(watchViewModel.state.value.settings.copy(threshold = t)) },
+            onRepeat = { on -> watchViewModel.set(watchViewModel.state.value.settings.copy(repeat = on)) },
+            onOpenGuide = {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(WatchViewModel.GUIDE_URL))) }
+                    .onFailure { toast("Не удалось открыть браузер: ${WatchViewModel.GUIDE_URL}") }
+            },
+        )
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
+            val watchState by watchViewModel.state.collectAsStateWithLifecycle()
             val sdkState by sdkViewModel.state.collectAsStateWithLifecycle()
             val syncState by syncViewModel.state.collectAsStateWithLifecycle()
             val debugState by debugViewModel.state.collectAsStateWithLifecycle()
             HealthBridgeTheme {
-                HealthBridgeApp(AppModel(state, actions, sdkState, sdkActions, syncState, syncActions, debugState, debugActions))
+                HealthBridgeApp(AppModel(state, actions, sdkState, sdkActions, syncState, syncActions, debugState, debugActions, watchState, watchActions))
             }
         }
     }
@@ -168,7 +185,9 @@ class MainActivity : ComponentActivity() {
         syncViewModel.ensureBackground()
         syncViewModel.syncOnOpen()
         debugViewModel.refresh()
-        askNotifications(force = false)
+        watchViewModel.refresh()
+        // Один запрос за раз: второй launch поверх открытого диалога система отбросит.
+        if (!askNotifications(force = false)) askNotifications(force = false, forWatch = true)
     }
 
     private val notificationsLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -176,15 +195,25 @@ class MainActivity : ComponentActivity() {
         debugViewModel.refresh()
     }
 
-    /** Android 13+: без разрешения уведомление службы не видно (служба работает и так). Спрашиваем один раз. */
-    private fun askNotifications(force: Boolean) {
-        if (Build.VERSION.SDK_INT < 33) return
-        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
-        val store = io.github.maximiliandelesion.healthbridge.sync.SyncStore(this)
-        if (store.endpoint == null || !store.autoEnabled || !store.reliableEnabled) return
-        if (!force && store.notificationsAsked) return
-        store.notificationsAsked = true
+    /**
+     * Android 13+: без разрешения уведомление службы не видно (служба работает и так). Спрашиваем один раз.
+     * [forWatch] — для предупреждения о заряде часов (S8): спрашиваем, когда часы уже присылали заряд.
+     */
+    private fun askNotifications(force: Boolean, forWatch: Boolean = false): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return false
+        if (forWatch) {
+            val w = WatchStore(this)
+            if (!w.settings.enabled || (!force && (w.last == null || w.notificationsAsked))) return false
+            w.notificationsAsked = true
+        } else {
+            val store = io.github.maximiliandelesion.healthbridge.sync.SyncStore(this)
+            if (store.endpoint == null || !store.autoEnabled || !store.reliableEnabled) return false
+            if (!force && store.notificationsAsked) return false
+            store.notificationsAsked = true
+        }
         notificationsLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        return true
     }
 
     /**

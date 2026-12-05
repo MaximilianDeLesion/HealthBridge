@@ -30,8 +30,8 @@ android {
         // SDK Samsung требует API 29; сборка без SDK остаётся на minSdk 28 (ТЗ).
         minSdk = if (withSamsungSdk) 29 else 28
         targetSdk = 37
-        versionCode = 13
-        versionName = "1.2.1"
+        versionCode = 14
+        versionName = "1.3.0"
     }
 
     // Подпись релиза (S7). Ключ в git не лежит: путь и пароли приходят из переменных окружения
@@ -107,6 +107,8 @@ dependencies {
     // S4: фоновая синхронизация (A-10) и сканер QR-кода сопряжения из Google Play services (A-14, без разрешения камеры).
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.play.services.code.scanner)
+    // S8: заряд часов из Wearable Data Layer (приложение на часах — модуль wear/).
+    implementation(libs.play.services.wearable)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     if (samsungSdkAar != null) {

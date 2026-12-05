@@ -142,6 +142,7 @@ private fun SettingsGroups(m: AppModel, onOpenSources: (() -> Unit)?, onOpenConn
             onClick = { onEdit(ATTEMPTS) }, enabled = !m.sync.busy, trailing = { Icon(Sym.Edit, null, tint = Hb.colors.mute) },
         )
     }
+    WatchSettings(m.watch, m.watchActions)
     SectionLabel("О приложении")
     HbListCard {
         m.catalog.device?.let { d ->

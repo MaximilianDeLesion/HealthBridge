@@ -22,6 +22,8 @@ import io.github.maximiliandelesion.healthbridge.sync.ConnMode
 import io.github.maximiliandelesion.healthbridge.sync.PcLink
 import io.github.maximiliandelesion.healthbridge.sync.ServerLink
 import io.github.maximiliandelesion.healthbridge.ui.theme.HealthBridgeTheme
+import io.github.maximiliandelesion.healthbridge.watch.WatchAlertSettings
+import io.github.maximiliandelesion.healthbridge.watch.WatchReading
 import io.github.maximiliandelesion.healthbridge.work.BgLog
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -243,7 +245,7 @@ object Demo {
             else Banner(StepStatus.WAITING, "Цепочка ещё не проверялась", "Нажмите «Проверить ПК» или «Пробный прогон»."),
             log = log, logTotal = 396, lastSync = if (paired) lastSync else null,
         )
-        return AppModel(catalog, noCatalog, sdk, noSdk, sync, noSync, debug, noDebug)
+        return AppModel(catalog, noCatalog, sdk, noSdk, sync, noSync, debug, noDebug, watch(paired))
     }
 
     /** Подключение «Сервер»; ПК тоже сопряжён (запасной вариант) — видно на подэкране «Подключение». */
@@ -264,8 +266,16 @@ object Demo {
             else Banner(StepStatus.WAITING, "Цепочка ещё не проверялась", "Нажмите «Проверить сервер» или «Пробный прогон»."),
             log = log, logTotal = 396, lastSync = if (paired) lastSync else null,
         )
-        return AppModel(catalog, noCatalog, sdk, noSdk, sync, noSync, debug, noDebug)
+        return AppModel(catalog, noCatalog, sdk, noSdk, sync, noSync, debug, noDebug, watch(paired, low = true))
     }
+
+    /** S8: заряд часов (демо). Сопряжён — заряд есть (на сервере — ниже порога), не сопряжён — часы ещё не присылали. */
+    private fun watch(paired: Boolean, low: Boolean = false) = WatchUiState(
+        last = if (!paired) null else WatchReading(if (low) 17 else 64, false, t - 12 * 60_000, t - 11 * 60_000, "change"),
+        settings = WatchAlertSettings(threshold = 20),
+        alertActive = paired && low,
+        nowMs = t,
+    )
 
     private val noCatalog = CatalogActions({}, {}, {}, {}, {})
     private val noSdk = SdkProbeActions({}, {}, {}, {}, {}, {})

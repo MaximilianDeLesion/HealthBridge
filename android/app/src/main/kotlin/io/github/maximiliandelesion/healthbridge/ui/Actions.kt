@@ -72,6 +72,9 @@ class AppModel(
     val syncActions: SyncActions,
     val debug: DebugUiState,
     val debugActions: DebugActions,
+    /** S8: заряд часов. */
+    val watch: WatchUiState = WatchUiState(),
+    val watchActions: WatchActions = WatchActions(),
 )
 
 /** Какое действие повторяет цепочку с шага [n] (D-3 «Повторить с этого шага»). */

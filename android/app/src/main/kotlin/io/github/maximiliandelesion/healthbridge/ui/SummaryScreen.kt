@@ -66,6 +66,7 @@ fun SummaryScreen(m: AppModel, wide: Boolean, onOpenSync: () -> Unit, onOpenType
             left = {
                 StatusCard(m, onOpenSync, withButton = !sync.connected)
                 MessageCard(sync)
+                WatchCard(m.watch, m.watchActions)
                 AutoCard(m, onOpenSync)
                 SummaryText(sync.summary)
             },
@@ -78,6 +79,7 @@ fun SummaryScreen(m: AppModel, wide: Boolean, onOpenSync: () -> Unit, onOpenType
         run {
             item(key = "status") { StatusCard(m, onOpenSync, withButton = true) }
             item(key = "message") { MessageCard(sync) }
+            item(key = "watch") { WatchCard(m.watch, m.watchActions) }
             item(key = "tiles") { Tiles(m.debug.lastSync, columns = 2) }
             item(key = "rows") {
                 HbListCard {
