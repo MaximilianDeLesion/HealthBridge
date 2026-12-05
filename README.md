@@ -139,7 +139,7 @@ powershell -ExecutionPolicy Bypass -File pc\tools\hb.ps1 install-claude
 Заряд Galaxy Watch Samsung Health не отдаёт, поэтому у HealthBridge есть маленькое приложение для часов (Wear OS).
 Оно присылает заряд на телефон. Телефон предупреждает в шторке, когда заряд ниже порога (Настройки → Часы, по
 умолчанию 20 %), и показывает его в «Сводке». История заряда уходит на ПК или сервер (`watch_battery`).
-На часы приложение ставится один раз с ПК по Wi‑Fi скриптом `android	ools\install-watch.ps1`. APK часов должен
+На часы приложение ставится один раз с ПК по Wi‑Fi скриптом `android\tools\install-watch.ps1`. APK часов должен
 быть из той же сборки, что и телефонный. Инструкция — [docs/WATCH.md](docs/WATCH.md).
 
 ## Импорт архива Samsung Health (по желанию)
