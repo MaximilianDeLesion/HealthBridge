@@ -17,8 +17,16 @@ object WatchLink {
 /** Заряд часов, пришедший с часов. [atMs] — когда часы его прочитали, [receivedAtMs] — когда он пришёл на телефон. */
 data class WatchReading(val level: Int, val charging: Boolean, val atMs: Long, val receivedAtMs: Long, val reason: String? = null)
 
-/** Настройка «Предупреждать, если заряд часов ниже N %». */
-data class WatchAlertSettings(val enabled: Boolean = true, val threshold: Int = DEFAULT_THRESHOLD, val repeat: Boolean = true) {
+/**
+ * Настройка «Предупреждать, если заряд часов ниже N %». [pinned] (1.3.1) — закрепить уведомление: смахнули, а заряд
+ * всё ещё ниже порога и часы не на зарядке — уведомление сразу появляется снова (без звука).
+ */
+data class WatchAlertSettings(
+    val enabled: Boolean = true,
+    val threshold: Int = DEFAULT_THRESHOLD,
+    val repeat: Boolean = true,
+    val pinned: Boolean = false,
+) {
     companion object {
         const val DEFAULT_THRESHOLD = 20
         const val MIN_THRESHOLD = 5
@@ -46,6 +54,14 @@ object WatchAlert {
         s.repeat && level <= alertedAt - REPEAT_STEP -> AlertDecision(notify = true, cancel = false, alertedAt = level)
         else -> AlertDecision(notify = false, cancel = false, alertedAt = alertedAt)
     }
+
+    /**
+     * Уведомление смахнули (или оно было показано незакреплённым, а закрепление включили): показать ли его снова.
+     * Да — только пока предупреждение действует: оно включено и закреплено, уведомление было ([alertedAt]), последний
+     * заряд ниже порога и часы не на зарядке.
+     */
+    fun shouldRepost(s: WatchAlertSettings, alertedAt: Int?, last: WatchReading?): Boolean =
+        s.enabled && s.pinned && alertedAt != null && last != null && !last.charging && last.level < s.threshold
 
     /** Порог из поля ввода: число в [MIN_THRESHOLD, MAX_THRESHOLD], иначе null. */
     fun parseThreshold(text: String): Int? = text.trim().removeSuffix("%").trim().toIntOrNull()

@@ -1,14 +1,14 @@
 package io.github.maximiliandelesion.healthbridge.watch
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataEventBuffer
@@ -21,6 +21,7 @@ import com.google.android.gms.wearable.WearableListenerService
 import io.github.maximiliandelesion.healthbridge.MainActivity
 import io.github.maximiliandelesion.healthbridge.R
 import io.github.maximiliandelesion.healthbridge.work.BgLog
+import io.github.maximiliandelesion.healthbridge.work.HbNotify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.TimeUnit
@@ -54,22 +55,43 @@ object WatchBattery {
     fun setSettings(context: Context, s: WatchAlertSettings) {
         synchronized(lock) {
             val store = WatchStore(context)
+            val pinnedBefore = store.settings.pinned
             store.settings = s
-            store.last?.let { applyAlert(context, store, it) } ?: run { if (!s.enabled) store.alertedAt = null }
+            val notified = store.last?.let { applyAlert(context, store, it) } ?: run { if (!s.enabled) store.alertedAt = null; false }
+            // Закрепление включили или выключили при действующем предупреждении — перевыставить его тихо, с новым видом.
+            if (!notified && pinnedBefore != s.pinned && store.alertedAt != null) {
+                val r = store.last
+                if (r != null && !r.charging && r.level < s.threshold) WatchNotifier.show(context, r, s.threshold, s.pinned, silent = true)
+            }
         }
         pushConfig(context)
         _updates.value++
     }
 
-    private fun applyAlert(context: Context, store: WatchStore, r: WatchReading) {
+    /** true — уведомление показано (или обновлено) сейчас. */
+    private fun applyAlert(context: Context, store: WatchStore, r: WatchReading): Boolean {
         val s = store.settings
         val d = WatchAlert.decide(r.level, r.charging, s, store.alertedAt)
         store.alertedAt = d.alertedAt
         if (d.cancel) WatchNotifier.cancel(context)
         if (d.notify) {
-            val shown = WatchNotifier.show(context, r, s.threshold)
+            val shown = WatchNotifier.show(context, r, s.threshold, s.pinned, silent = false)
             BgLog.of(context).add(SRC, if (shown) "уведомление: заряд ниже ${s.threshold} %" else "уведомление не показано: уведомления выключены",
                 if (shown) BgLog.Level.I else BgLog.Level.W)
+        }
+        return d.notify
+    }
+
+    /** Уведомление смахнули. Закреплено и заряд всё ещё ниже порога — показать снова, без звука. */
+    fun onDismissed(context: Context) {
+        synchronized(lock) {
+            val store = WatchStore(context)
+            val s = store.settings
+            val r = store.last
+            if (WatchAlert.shouldRepost(s, store.alertedAt, r) && r != null) {
+                WatchNotifier.show(context, r, s.threshold, pinned = true, silent = true)
+                BgLog.of(context).add(SRC, "уведомление закреплено — показано снова")
+            }
         }
     }
 
@@ -116,38 +138,54 @@ class WatchListenerService : WearableListenerService() {
     }
 }
 
+/** Смахнули уведомление о заряде (setDeleteIntent): закреплённое показывается снова ([WatchBattery.onDismissed]). */
+class WatchAlertDismissReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        WatchBattery.onDismissed(context.applicationContext)
+    }
+}
+
 /**
- * Уведомление в шторке: «Часы: заряд 18 %». На часы его дублирует Galaxy Wearable (если уведомления HealthBridge
- * там разрешены) — своей пересылки на часы нет.
+ * Уведомление в шторке: «Часы: заряд 18 %». Свой канал с высокой важностью ([HbNotify.CH_WATCH]) и своя группа —
+ * отдельно от уведомления службы. Свой значок: батарейка с низким зарядом. На часы его дублирует Galaxy Wearable
+ * (если уведомления HealthBridge там разрешены) — своей пересылки на часы нет.
  */
 object WatchNotifier {
-    private const val CHANNEL = "watch_battery"
     private const val ID = 28
 
-    /** false — уведомления приложению запрещены (Android 13+: разрешение не дано). */
-    fun show(context: Context, r: WatchReading, threshold: Int): Boolean {
+    /**
+     * [pinned] — закреплено: ongoing и повтор после смахивания (на Android 14+ ongoing всё равно смахивается).
+     * [silent] — перевыставить без звука и вибрации (повтор после смахивания, смена закрепления).
+     * false — уведомления приложению запрещены (Android 13+: разрешение не дано).
+     */
+    fun show(context: Context, r: WatchReading, threshold: Int, pinned: Boolean, silent: Boolean): Boolean {
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return false
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "Заряд часов", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "Предупреждение, когда заряд часов ниже порога из настроек HealthBridge"
-                },
-            )
-        }
+        HbNotify.ensureChannels(context)
         val open = PendingIntent.getActivity(context, 1, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher)
+        val b = NotificationCompat.Builder(context, HbNotify.CH_WATCH)
+            .setSmallIcon(R.drawable.ic_stat_watch_battery)
+            .setLargeIcon(ContextCompat.getDrawable(context, R.drawable.ic_watch_battery_large)?.toBitmap(192, 192))
+            .setColor(0xFFC4283A.toInt())
             .setContentTitle("Часы: заряд ${r.level} %")
             .setContentText("Ниже порога $threshold %. Поставьте часы на зарядку.")
             .setWhen(r.atMs)
             .setShowWhen(true)
             .setContentIntent(open)
-            .setAutoCancel(true)
+            .setAutoCancel(!pinned)
+            .setOngoing(pinned)
+            .setSilent(silent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .build()
+            .setGroup(HbNotify.GROUP_WATCH)
+        if (pinned) {
+            val again = PendingIntent.getBroadcast(
+                context, 2, Intent(context, WatchAlertDismissReceiver::class.java), PendingIntent.FLAG_IMMUTABLE,
+            )
+            b.setDeleteIntent(again)
+        }
         return try {
-            nm.notify(ID, n)
+            nm.notify(ID, b.build())
             true
         } catch (_: SecurityException) {
             false

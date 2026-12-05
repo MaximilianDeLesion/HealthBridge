@@ -107,3 +107,53 @@ class WatchSeriesTest {
         assertTrue(none.isEmpty)
     }
 }
+
+/** 1.3.1: закреплённое уведомление и тихий статус службы. */
+class WatchPinTest {
+    private val pinned = WatchAlertSettings(enabled = true, threshold = 20, repeat = true, pinned = true)
+    private fun r(level: Int, charging: Boolean = false) = WatchReading(level, charging, 1_000L, 1_100L)
+
+    @Test fun repostWhileBelowThresholdAndPinned() = assertTrue(WatchAlert.shouldRepost(pinned, 17, r(17)))
+
+    @Test fun noRepostWhenNotPinned() = assertFalse(WatchAlert.shouldRepost(pinned.copy(pinned = false), 17, r(17)))
+
+    @Test fun noRepostWhenCharging() = assertFalse(WatchAlert.shouldRepost(pinned, 17, r(17, charging = true)))
+
+    @Test fun noRepostWhenBackAboveThreshold() {
+        assertFalse(WatchAlert.shouldRepost(pinned, 17, r(20)))
+        // Порог опустили ниже текущего заряда — предупреждение больше не действует.
+        assertFalse(WatchAlert.shouldRepost(pinned.copy(threshold = 15), 17, r(17)))
+    }
+
+    @Test fun noRepostWithoutActiveAlertOrReading() {
+        assertFalse(WatchAlert.shouldRepost(pinned, null, r(17)))
+        assertFalse(WatchAlert.shouldRepost(pinned, 17, null))
+        assertFalse(WatchAlert.shouldRepost(pinned.copy(enabled = false), 17, r(17)))
+    }
+
+    @Test fun pinnedDoesNotChangeWhenToNotify() {
+        // Закрепление влияет только на вид и повтор после смахивания, не на то, когда предупреждать.
+        val levels = listOf(25, 19, 14, 9)
+        for (s in listOf(pinned, pinned.copy(pinned = false))) {
+            var alerted: Int? = null
+            val shown = ArrayList<Int>()
+            for (l in levels) {
+                val d = WatchAlert.decide(l, false, s, alerted)
+                if (d.notify) shown += l
+                alerted = d.alertedAt
+            }
+            assertEquals(listOf(19, 9), shown)
+        }
+    }
+
+    @Test fun serviceChannelByStatusSetting() {
+        assertEquals(io.github.maximiliandelesion.healthbridge.work.HbNotify.CH_SERVICE,
+            io.github.maximiliandelesion.healthbridge.work.HbNotify.serviceChannel(true))
+        assertEquals(io.github.maximiliandelesion.healthbridge.work.HbNotify.CH_SERVICE_QUIET,
+            io.github.maximiliandelesion.healthbridge.work.HbNotify.serviceChannel(false))
+        // Предупреждение о заряде — в своём канале и своей группе, не в канале и группе службы.
+        val n = io.github.maximiliandelesion.healthbridge.work.HbNotify
+        assertTrue(n.CH_WATCH != n.CH_SERVICE && n.CH_WATCH != n.CH_SERVICE_QUIET)
+        assertTrue(n.GROUP_WATCH != n.GROUP_SERVICE)
+    }
+}

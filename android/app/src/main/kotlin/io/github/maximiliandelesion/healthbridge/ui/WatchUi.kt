@@ -62,6 +62,8 @@ class WatchActions(
     val onThreshold: (Int) -> Unit = {},
     val onRepeat: (Boolean) -> Unit = {},
     val onOpenGuide: () -> Unit = {},
+    /** 1.3.1: закрепить уведомление о заряде. */
+    val onPinned: (Boolean) -> Unit = {},
 )
 
 class WatchViewModel(app: Application) : AndroidViewModel(app) {
@@ -177,6 +179,12 @@ fun WatchSettings(w: WatchUiState, a: WatchActions) {
                 "Повторять при падении", "Ещё раз на каждые ${WatchAlert.REPEAT_STEP} % ниже; иначе одно уведомление до зарядки",
                 leading = { HbBadge(Sym.Replay, Hb.colors.acc) },
                 trailing = { HbSwitch(s.repeat, a.onRepeat) },
+            )
+            RowDivider()
+            HbRow(
+                "Закрепить уведомление", "Смахнёте — появится снова, пока заряд ниже порога. Снимается, когда часы на зарядке",
+                leading = { HbBadge(Sym.PushPin, Hb.colors.err) },
+                trailing = { HbSwitch(s.pinned, a.onPinned) },
             )
         }
         RowDivider()

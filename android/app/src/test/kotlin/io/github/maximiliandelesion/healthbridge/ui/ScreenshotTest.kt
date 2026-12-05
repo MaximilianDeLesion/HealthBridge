@@ -93,6 +93,8 @@ class ScreenshotTest(private val shot: Shot) {
                 Shot("phone-10-connection", 390, 1500, false, Tab.SETTINGS, server = true, connection = true),
                 Shot("phone-11-debug-server", 390, 1900, false, Tab.DEBUG, server = true),
                 Shot("phone-12-summary-server", 390, 1300, false, Tab.SUMMARY, server = true),
+                // 1.3.1: «Часы» с закреплением и «Уведомления» со свёрнутым статусом службы.
+                Shot("phone-13-settings-server", 390, 2600, false, Tab.SETTINGS, server = true),
             )
             val fold = listOf(
                 Shot("fold-01-summary", 840, 900, false, Tab.SUMMARY),
@@ -253,7 +255,7 @@ object Demo {
         val pc = PcLink("192.168.1.20", 8765, FP, "DEMO-PC", "demo")
         val sync = if (paired) SyncUiState(
             sdkIncluded = true, mode = ConnMode.SERVER, paired = pc,
-            server = ServerLink(SRV, "DEMO-VPS", "demo"), days = "30",
+            server = ServerLink(SRV, "DEMO-VPS", "demo"), days = "30", statusNotification = false,
             autoStatus = "15.01 14:32 (служба, сеть) — отправлено записей и точек: 1828", wifiEventAt = "15.01 13:58", nextCheckAt = "15.01 14:47",
             serviceRunning = true, summary = "Синхронизация, 2030-01-15 14:32",
         ) else SyncUiState(
@@ -272,7 +274,7 @@ object Demo {
     /** S8: заряд часов (демо). Сопряжён — заряд есть (на сервере — ниже порога), не сопряжён — часы ещё не присылали. */
     private fun watch(paired: Boolean, low: Boolean = false) = WatchUiState(
         last = if (!paired) null else WatchReading(if (low) 17 else 64, false, t - 12 * 60_000, t - 11 * 60_000, "change"),
-        settings = WatchAlertSettings(threshold = 20),
+        settings = WatchAlertSettings(threshold = 20, pinned = low),
         alertActive = paired && low,
         nowMs = t,
     )

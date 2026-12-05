@@ -27,8 +27,10 @@ class WatchStore(private val p: SharedPreferences) {
             p.getBoolean("alert", true),
             p.getInt("threshold", WatchAlertSettings.DEFAULT_THRESHOLD),
             p.getBoolean("repeat", true),
+            p.getBoolean("pinned", false),
         )
-        set(v) = p.edit().putBoolean("alert", v.enabled).putInt("threshold", v.threshold).putBoolean("repeat", v.repeat).apply()
+        set(v) = p.edit().putBoolean("alert", v.enabled).putInt("threshold", v.threshold).putBoolean("repeat", v.repeat)
+            .putBoolean("pinned", v.pinned).apply()
 
     /** Заряд, при котором последний раз показали уведомление; null — предупреждения сейчас нет. */
     var alertedAt: Int?
