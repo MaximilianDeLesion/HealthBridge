@@ -47,13 +47,17 @@ class SyncService : Service() {
     /** Подключение и «через мобильный», под которые зарегистрирован слушатель; сменились — слушатель заново. */
     private var mode: ConnMode = ConnMode.PC
     private var cellular: Boolean = true
+    /** Сети, подходящие под правило подключения, которые сейчас есть (onAvailable/onLost могут прийти по нескольким). */
+    private val nets = mutableSetOf<Network>()
+    private val online: Boolean get() = synchronized(nets) { nets.isNotEmpty() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        mode = SyncStore(this).mode // заголовок уведомления — по выбранному подключению с первого показа
         try {
-            val n = notification(NetRules.waitText(SyncStore(this).mode))
+            val n = notification(NetRules.waitText(mode))
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             else startForeground(NOTIFICATION_ID, n)
         } catch (e: Exception) {
@@ -63,6 +67,7 @@ class SyncService : Service() {
             return
         }
         running = true
+        instance = this
         log.add(SRC, "запущена")
         registerWifi()
     }
@@ -76,14 +81,16 @@ class SyncService : Service() {
         if (running && (store.mode != mode || store.cellularAllowed != cellular)) {
             callback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
             callback = null
-            update(NetRules.waitText(store.mode))
-            registerWifi()
+            synchronized(nets) { nets.clear() }
+            registerWifi() // ставит новые mode и cellular — заголовок уведомления тоже сменится
+            refreshStatus()
         }
         return START_STICKY // система убила — перезапустит
     }
 
     override fun onDestroy() {
         running = false
+        if (instance === this) instance = null
         callback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
         callback = null
         scope.cancel()
@@ -98,14 +105,18 @@ class SyncService : Service() {
         val request = NetRules.request(mode, cellular)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                synchronized(nets) { nets.add(network) }
                 SyncStore(this@SyncService).wifiEventAt = Instant.now()
+                refreshStatus() // уже не «ждёт сеть», даже если синхронизация ниже будет пропущена
                 wifiJob?.cancel()
                 wifiJob = scope.launch { onWifi() }
             }
 
             override fun onLost(network: Network) {
+                val left = synchronized(nets) { nets.remove(network); nets.isNotEmpty() }
+                if (left) return // другая подходящая сеть осталась
                 wifiJob?.cancel()
-                update(NetRules.waitText(mode))
+                refreshStatus()
             }
         }
         try {
@@ -124,6 +135,7 @@ class SyncService : Service() {
         val recent = store.lastOkAt?.let { Duration.between(it, Instant.now()) < Duration.ofMinutes(1) } == true
         if (recent && SyncRunner.outbox(this).size == 0) {
             log.add(SRC, "$net: пропуск — синхронизация была меньше минуты назад")
+            refreshStatus()
             return
         }
         log.add(SRC, (if (mode == ConnMode.SERVER) "сеть появилась" else "Wi-Fi подключён") + "; ${BgLog.network(this)}")
@@ -145,22 +157,30 @@ class SyncService : Service() {
             val report = SyncRunner.run(this, dryRun = false, background = true, source = "служба, $why")
             if (report == null) {
                 log.add(SRC, "$why: пропуск — уже идёт другая синхронизация")
+                refreshStatus() // та синхронизация по окончании сама обновит уведомление (refresh)
                 return false
             }
             val text = SyncWorker.shortText(report)
             log.add(SRC, "$why: $text", SyncWorker.levelOf(report))
             SyncStore(this).autoStatus = "${SyncWorker.now()} (служба, $why) — $text"
-            update(if (report.retryLater) (if (server) "Сервер не ответил — повторю" else "ПК не найден — повторю") else "Последняя отправка ${SyncWorker.now()}")
+            if (report.retryLater) update(if (server) "Сервер не ответил — повторю" else "ПК не найден — повторю")
+            else refreshStatus()
             if (!report.retryLater) SyncScheduler.followUp(this)
             return report.retryLater
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             log.add(SRC, "$why: ошибка ${e.javaClass.simpleName}", BgLog.Level.E)
+            update(if (mode == ConnMode.SERVER) "Ошибка отправки на сервер — повторю" else "Ошибка отправки на ПК — повторю")
             return true
         } finally {
             if (wl.isHeld) wl.release()
         }
+    }
+
+    /** Текст уведомления по состоянию, а не по последнему шагу: нет сети — «ждёт», есть — время последней отправки. */
+    private fun refreshStatus() {
+        update(NetRules.statusText(mode, online, SyncStore(this).lastOkAt, Instant.now()))
     }
 
     private fun update(text: String) {
@@ -169,8 +189,9 @@ class SyncService : Service() {
 
     private fun notification(text: String): Notification {
         val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Связь с ПК", NotificationManager.IMPORTANCE_LOW).apply {
+        if (Build.VERSION.SDK_INT >= 26) {
+            // Каждый раз: у уже созданного канала так обновится имя (было «Связь с ПК», а бывает и сервер).
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Фоновая отправка", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Пока уведомление есть, HealthBridge отправляет данные, как только появляется подходящая сеть"
                 setShowBadge(false)
             })
@@ -196,6 +217,17 @@ class SyncService : Service() {
         @Volatile
         var running = false
             private set
+
+        @Volatile
+        private var instance: SyncService? = null
+
+        /**
+         * Синхронизация закончилась (с экрана, по расписанию, из службы): обновить текст уведомления службы,
+         * иначе в нём остаётся последний шаг («Ждёт сеть», «Отправка…»).
+         */
+        fun refresh() {
+            instance?.refreshStatus()
+        }
 
         /** Запустить или остановить службу по настройкам. [source] — для журнала, если запуск не разрешён. */
         fun ensure(context: Context, source: String) {

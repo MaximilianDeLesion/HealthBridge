@@ -185,7 +185,8 @@ private fun Tiles(last: LastSync?, columns: Int) {
         if (shown.isEmpty()) {
             HbCard {
                 Text(
-                    if (last == null) "Синхронизации ещё не было." else "Новых данных не было: всё уже на ПК.",
+                    if (last == null) "Синхронизации ещё не было."
+                    else "Новых данных не было: всё уже " + (if (last.toServer) "на сервере." else "на ПК."),
                     style = HbType.body, color = c.sub,
                 )
             }
@@ -193,7 +194,7 @@ private fun Tiles(last: LastSync?, columns: Int) {
         }
         shown.chunked(columns).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { t -> Tile(t, Modifier.weight(1f)) }
+                row.forEach { t -> Tile(t, last?.toServer == true, Modifier.weight(1f)) }
                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
@@ -201,7 +202,7 @@ private fun Tiles(last: LastSync?, columns: Int) {
 }
 
 @Composable
-private fun Tile(t: TypeCount, modifier: Modifier) {
+private fun Tile(t: TypeCount, toServer: Boolean, modifier: Modifier) {
     val c = Hb.colors
     val s = DataStyles.forKey(t.key)
     val (num, unit) = if (t.records > 0) t.records to plural(t.records, "запись", "записи", "записей")
@@ -222,7 +223,7 @@ private fun Tile(t: TypeCount, modifier: Modifier) {
             when {
                 t.error != null -> "не прочитано: ${t.error}"
                 t.records > 0 && t.points > 0 -> "и точек ${group(t.points)}"
-                else -> "отправлено на ПК"
+                else -> if (toServer) "отправлено на сервер" else "отправлено на ПК"
             },
             fontSize = 12.5.sp, color = if (t.error != null) c.err else c.sub, maxLines = 2,
         )

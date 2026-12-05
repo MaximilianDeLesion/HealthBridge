@@ -23,6 +23,8 @@ import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
 import io.github.maximiliandelesion.healthbridge.sync.SyncStore
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
 /**
@@ -198,4 +200,18 @@ object NetRules {
 
     /** Название подходящей сети для текстов: «домашний Wi-Fi» или «сеть». */
     fun waitText(mode: ConnMode): String = if (mode == ConnMode.SERVER) "Ждёт сеть" else "Ждёт домашний Wi-Fi"
+
+    /**
+     * Текст уведомления службы по состоянию: нет подходящей сети — [waitText]; есть — когда была последняя удачная
+     * отправка (сегодня — время, раньше — дата и время) и куда.
+     */
+    fun statusText(mode: ConnMode, online: Boolean, lastOkAt: Instant?, now: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
+        if (!online) return waitText(mode)
+        val where = if (mode == ConnMode.SERVER) "на сервер" else "на ПК"
+        if (lastOkAt == null) return if (mode == ConnMode.SERVER) "Сеть есть, отправок $where ещё не было" else "Wi-Fi есть, отправок $where ещё не было"
+        val at = lastOkAt.atZone(zone)
+        val sameDay = at.toLocalDate() == now.atZone(zone).toLocalDate()
+        val fmt = DateTimeFormatter.ofPattern(if (sameDay) "HH:mm" else "d.MM HH:mm")
+        return "Последняя отправка $where — ${fmt.format(at)}"
+    }
 }

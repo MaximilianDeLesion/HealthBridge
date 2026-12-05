@@ -94,6 +94,8 @@ object SyncRunner {
         } finally {
             finish(app, trace)
             mutex.unlock()
+            // Уведомление службы показывает итог любой синхронизации, а не только своей (с экрана, по расписанию).
+            if (!dryRun) io.github.maximiliandelesion.healthbridge.work.SyncService.refresh()
         }
     }
 

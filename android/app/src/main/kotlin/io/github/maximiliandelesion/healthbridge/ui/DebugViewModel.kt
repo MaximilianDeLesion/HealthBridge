@@ -13,6 +13,7 @@ import io.github.maximiliandelesion.healthbridge.diag.DiagStore
 import io.github.maximiliandelesion.healthbridge.diag.EnvProbe
 import io.github.maximiliandelesion.healthbridge.diag.EnvSnapshot
 import io.github.maximiliandelesion.healthbridge.diag.SyncTrace
+import io.github.maximiliandelesion.healthbridge.sync.ConnMode
 import io.github.maximiliandelesion.healthbridge.sync.SyncRunner
 import io.github.maximiliandelesion.healthbridge.sync.SyncStore
 import io.github.maximiliandelesion.healthbridge.work.BgLog
@@ -43,13 +44,15 @@ data class DebugUiState(
 )
 
 /** Итог чтения последней синхронизации для «Сводки» (S9): из трассы, без значений здоровья. */
-data class LastSync(val atMs: Long, val types: List<TypeCount>)
+/** [toServer] — синхронизация шла на сервер (иначе на ПК дома): от этого зависят подписи «на сервер / на ПК». */
+data class LastSync(val atMs: Long, val types: List<TypeCount>, val toServer: Boolean = false)
 
 data class TypeCount(val key: String, val title: String, val records: Int, val points: Int, val error: String? = null)
 
 fun lastSyncOf(traces: List<SyncTrace>): LastSync? =
     traces.filter { it.kind == "sync" && it.read != null }.maxByOrNull { it.atMs }?.let { t ->
-        LastSync(t.finishedMs ?: t.atMs, t.read!!.types.map { TypeCount(it.key, it.title, it.records, it.points, it.error) })
+        LastSync(t.finishedMs ?: t.atMs, t.read!!.types.map { TypeCount(it.key, it.title, it.records, it.points, it.error) },
+            toServer = t.mode == ConnMode.SERVER.key)
     }
 
 /** Экран отладки (ТЗ, раздел 7): 10 шагов, плашка D-1, журнал D-2, «Проверить ПК» и отчёт D-3. */
