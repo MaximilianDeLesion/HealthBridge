@@ -11,7 +11,8 @@ import sqlite3
 from healthbridge.db import Tx, log
 from healthbridge.timeutil import TimeError, now_ms, parse_iso, to_ms
 
-SOURCES = ("health_connect", "samsung_sdk", "samsung_export")
+# hb_watch: watch battery from the HealthBridge watch app via the phone (PROTOCOL.md, «Заряд часов», S8)
+SOURCES = ("health_connect", "samsung_sdk", "samsung_export", "hb_watch")
 TYPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-]{0,63}$")
 MAX_ERRORS = 100
 WORKOUT_TYPE = "exercise_session"

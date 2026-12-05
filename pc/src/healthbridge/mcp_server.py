@@ -118,7 +118,8 @@ def build_server(settings: Settings | None = None, *, on_call: Callable[[str], N
     @_python_kwargs
     def get_series(
         type: Annotated[str, Field(description="Series type, e.g. heart_rate, stress_bins, hrv_rmssd, hrv_sdnn, "
-                                          "respiratory_rate_bins (see list_data_types)")],
+                                          "respiratory_rate_bins, watch_battery (Galaxy Watch charge, %) "
+                                          "(see list_data_types)")],
         from_: From = None,
         to: To = None,
         step_sec: Annotated[int | None, Field(description="Bucket size in seconds; raised automatically if needed")] = None,

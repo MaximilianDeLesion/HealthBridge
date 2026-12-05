@@ -54,7 +54,7 @@ def read_mcp_state(settings: Settings) -> dict:
 
 # Optional v1 capabilities (PROTOCOL.md, GET /v1/hello): the phone sends deleted/present only when listed,
 # and calls POST /v1/dry-run only when "dry_run" is listed.
-FEATURES = ("deleted", "present", "dry_run")
+FEATURES = ("deleted", "present", "dry_run", "watch_battery")
 PROBLEM_WINDOW_MS = 24 * 3600 * 1000
 
 
